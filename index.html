@@ -1,0 +1,2736 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>抓大鹅 · 立体奇境</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;500;600;700&family=ZCOOL+KuaiLe&display=swap" rel="stylesheet" />
+<style>
+/* ============================================================
+   全局基础与设计令牌
+   ============================================================ */
+*,
+*::before,
+*::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  /* 字体：圆润的Fredoka搭配中文圆体，呈现玩具般的友好感 */
+  --font-display: 'ZCOOL KuaiLe', 'Fredoka', 'Trebuchet MS', system-ui, sans-serif;
+  --font-body: 'Fredoka', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+
+  /* 通用玻璃质感 */
+  --glass-bg: rgba(255, 255, 255, 0.22);
+  --glass-border: rgba(255, 255, 255, 0.45);
+  --glass-shadow: 0 8px 32px rgba(0, 0, 0, 0.18);
+
+  --text-dark: #2a2238;
+  --text-light: #ffffff;
+
+  /* 弹性缓动：带轻微回弹，适合玩具交互 */
+  --bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --smooth: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--font-body);
+  /* 锁定背景，避免移动端滚动 */
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body {
+  background: #0e0a1f;
+}
+
+/* ============================================================
+   游戏主容器：占据整个视口，承载所有层级
+   层级顺序（z-index）：
+     1. 场景背景层 (scene-bg)
+     2. 场景装饰层 (scene-layer)
+     3. 地面层    (ground)
+     4. 游戏物体层 (play-area)
+     5. 顶部HUD   (hud)
+     6. 底部篮子  (basket)
+     7. 控制栏    (controls)
+     8. 飞行物/粒子(flying/particle) — 最高
+   ============================================================ */
+.game {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  /* 场景背景由JS动态注入 */
+  background: var(--scene-bg, linear-gradient(180deg, #87CEEB, #C7E9B4));
+  transition: background 0.6s var(--smooth);
+}
+
+/* 场景切换遮罩：淡出→加载→淡入，总时长0.6s */
+.game.is-transitioning .scene-bg,
+.game.is-transitioning .scene-layer,
+.game.is-transitioning .foreground-layer,
+.game.is-transitioning .ground,
+.game.is-transitioning .play-area {
+  opacity: 0;
+  transform: scale(1.04);
+  filter: blur(6px);
+  transition: opacity 0.3s var(--smooth), transform 0.3s var(--smooth), filter 0.3s var(--smooth);
+}
+.scene-bg,
+.scene-layer,
+.foreground-layer,
+.ground,
+.play-area {
+  transition: opacity 0.3s var(--smooth), transform 0.3s var(--smooth), filter 0.3s var(--smooth);
+}
+
+/* 场景背景层：纯渐变 + 可能的径向光晕 */
+.scene-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+.scene-bg::after {
+  /* 顶部暗角，增加深度感 */
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at 50% 110%, transparent 50%, rgba(0,0,0,0.18) 100%);
+}
+
+/* 场景装饰层：云朵/星星/树等 */
+.scene-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+/* 前景装饰层：近景装饰（树/蘑菇/棒棒糖），位于物体之上，
+   用于遮挡部分物体制造"半藏在草丛后"的真实感 */
+.foreground-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+/* 地面层：场景底部带纹理的"地表" */
+.ground {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 32%;
+  z-index: 3;
+  pointer-events: none;
+}
+
+/* ============================================================
+   3D 立体物体（替代平面卡片）
+   原理：perspective透视 + rotateX让顶部远离视线（俯视感）
+        + rotateY随机偏转 + 径向高光 + 接触阴影 = 体积感
+   ============================================================ */
+.play-area {
+  position: absolute;
+  /* 物体散落区域：避开顶部HUD和底部篮子 */
+  top: 11%;
+  left: 3%;
+  right: 3%;
+  bottom: 30%;
+  z-index: 4;
+  /* 关键：建立3D透视空间，所有子物体共享 */
+  perspective: 900px;
+  perspective-origin: 50% 40%;
+}
+
+.item {
+  position: absolute;
+  width: var(--size, 78px);
+  height: var(--size, 78px);
+  cursor: pointer;
+  /* 初始变换：透视 + X轴倾斜28°（俯视立体）+ Y轴随机旋转 + 轻微上浮 */
+  transform:
+    translate(-50%, -50%)
+    perspective(500px)
+    rotateX(28deg)
+    rotateY(var(--ry, 0deg))
+    translateZ(0);
+  transform-style: preserve-3d;
+  transition: transform 0.4s var(--bounce), filter 0.3s var(--smooth);
+  filter: drop-shadow(0 10px 14px rgba(0, 0, 0, 0.38));
+  will-change: transform, filter;
+  /* 入场动画 */
+  animation: itemPop 0.5s var(--bounce) backwards;
+}
+
+/* 物体圆盘：径向高光 + 内阴影 = 球体/奖章体积感 */
+.item__disc {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 32% 26%,
+      rgba(255, 255, 255, 0.98) 0%,
+      rgba(255, 255, 255, 0.55) 14%,
+      var(--base, #d4a574) 46%,
+      var(--base-dark, #8a5f3a) 100%);
+  box-shadow:
+    inset 0 -10px 18px rgba(0, 0, 0, 0.28),      /* 底部内阴影：厚度 */
+    inset 5px 5px 14px rgba(255, 255, 255, 0.35), /* 高光反射 */
+    inset 0 0 0 2px rgba(255, 255, 255, 0.18);    /* 边缘描边 */
+}
+/* 盘面装饰圈：增加精致感 */
+.item__disc::before {
+  content: '';
+  position: absolute;
+  inset: 14%;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(255, 255, 255, 0.28);
+  pointer-events: none;
+}
+
+/* Emoji：随盘面一起倾斜，形成统一的3D奖章，text-shadow保证可读 */
+.item__emoji {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: calc(var(--size, 78px) * 0.52);
+  line-height: 1;
+  text-shadow: 0 2px 5px rgba(0, 0, 0, 0.4), 0 0 12px rgba(255, 255, 255, 0.25);
+  pointer-events: none;
+  /* 微妙的浮动呼吸 */
+  animation: emojiBob 2.4s ease-in-out infinite;
+}
+
+/* 悬停/触摸：浮起 + 放大 + 阴影加深，模拟"被抓起" */
+.item:hover,
+.item.is-pressed {
+  transform:
+    translate(-50%, -50%)
+    perspective(500px)
+    rotateX(28deg)
+    rotateY(var(--ry, 0deg))
+    translateY(-24px)
+    scale(1.14);
+  filter: drop-shadow(0 22px 22px rgba(0, 0, 0, 0.5)) brightness(1.12) saturate(1.1);
+  z-index: 50 !important;
+}
+.item:active {
+  transform:
+    translate(-50%, -50%)
+    perspective(500px)
+    rotateX(28deg)
+    rotateY(var(--ry, 0deg))
+    translateY(-10px)
+    scale(1.05);
+}
+
+/* 飞行中的克隆体：禁用过渡，由Web Animations API接管 */
+.item.flying {
+  transition: none !important;
+  pointer-events: none;
+  z-index: 800;
+}
+
+/* 已被收集（淡出） */
+.item.collected {
+  animation: itemVanish 0.3s var(--smooth) forwards;
+  pointer-events: none;
+}
+
+/* ============================================================
+   顶部 HUD：得分 / 剩余 / 场景名
+   ============================================================ */
+.hud {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 10;
+  padding: 14px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: linear-gradient(180deg, rgba(0,0,0,0.28), transparent);
+  pointer-events: none;
+}
+.hud__pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  background: var(--glass-bg);
+  backdrop-filter: blur(14px) saturate(1.4);
+  -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  box-shadow: var(--glass-shadow);
+  color: var(--text-light);
+  font-weight: 600;
+  font-size: 15px;
+  text-shadow: 0 1px 3px rgba(0,0,0,0.4);
+  pointer-events: auto;
+}
+.hud__pill .ico { font-size: 18px; }
+.hud__pill .num {
+  font-family: var(--font-display);
+  font-size: 20px;
+  min-width: 1.6em;
+  text-align: center;
+  /* 数字变化时弹跳 */
+  display: inline-block;
+}
+.hud__pill .num.bump { animation: numBump 0.4s var(--bounce); }
+.hud__scene {
+  font-family: var(--font-display);
+  font-size: 17px;
+  letter-spacing: 0.5px;
+}
+
+/* ============================================================
+   底部收集篮：7格
+   ============================================================ */
+.basket-wrap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 78px;
+  z-index: 10;
+  display: flex;
+  justify-content: center;
+  padding: 0 12px;
+  pointer-events: none;
+}
+.basket {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 12px 14px 10px;
+  background: linear-gradient(180deg, rgba(255,255,255,0.28), rgba(255,255,255,0.12));
+  backdrop-filter: blur(16px) saturate(1.4);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  border: 1.5px solid var(--glass-border);
+  border-radius: 22px;
+  box-shadow: var(--glass-shadow), inset 0 1px 0 rgba(255,255,255,0.5);
+  pointer-events: auto;
+}
+.slot {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.12);
+  border: 2px dashed rgba(255, 255, 255, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28px;
+  position: relative;
+  transition: all 0.3s var(--bounce);
+}
+.slot.filled {
+  background:
+    radial-gradient(circle at 32% 28%,
+      rgba(255,255,255,0.85) 0%,
+      var(--slot-base, #d4a574) 48%,
+      var(--slot-base-dark, #8a5f3a) 100%);
+  border: 2px solid rgba(255,255,255,0.6);
+  box-shadow:
+    inset 0 -4px 8px rgba(0,0,0,0.25),
+    0 4px 8px rgba(0,0,0,0.25);
+  animation: slotFill 0.4s var(--bounce);
+}
+.slot.matching {
+  animation: slotMatch 0.5s var(--bounce);
+}
+.slot__emoji {
+  text-shadow: 0 1px 2px rgba(0,0,0,0.4);
+}
+
+/* ============================================================
+   底部控制栏：场景标签 + 重新开始
+   ============================================================ */
+.controls {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 10;
+  padding: 10px 14px calc(10px + env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: linear-gradient(0deg, rgba(0,0,0,0.32), transparent);
+}
+.scene-tabs {
+  display: flex;
+  gap: 6px;
+  background: var(--glass-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  padding: 5px;
+  box-shadow: var(--glass-shadow);
+}
+.tab {
+  border: none;
+  background: transparent;
+  color: var(--text-light);
+  font-family: var(--font-body);
+  font-weight: 600;
+  font-size: 13px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.25s var(--smooth);
+  text-shadow: 0 1px 2px rgba(0,0,0,0.3);
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.tab:hover { background: rgba(255,255,255,0.18); }
+.tab.active {
+  background: rgba(255,255,255,0.92);
+  color: var(--text-dark);
+  text-shadow: none;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.25);
+}
+.btn-restart {
+  border: none;
+  background: linear-gradient(135deg, #ff7eb3, #ff758c);
+  color: white;
+  font-family: var(--font-display);
+  font-size: 15px;
+  padding: 9px 18px;
+  border-radius: 999px;
+  cursor: pointer;
+  box-shadow: 0 6px 16px rgba(255, 100, 130, 0.5), inset 0 1px 0 rgba(255,255,255,0.5);
+  transition: transform 0.2s var(--bounce), box-shadow 0.2s;
+  text-shadow: 0 1px 2px rgba(0,0,0,0.25);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.btn-restart:hover { transform: translateY(-2px) scale(1.03); box-shadow: 0 10px 20px rgba(255,100,130,0.6); }
+.btn-restart:active { transform: translateY(0) scale(0.97); }
+
+/* ============================================================
+   飞行克隆体 / 粒子（迷你3D方块）
+   ============================================================ */
+.flyer {
+  position: fixed;
+  z-index: 800;
+  pointer-events: none;
+  transform-origin: center;
+}
+.particle {
+  position: fixed;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 850;
+  background: var(--p-color, #ffd166);
+  /* 迷你3D方块：内高光 + 内阴影 + 外投影 */
+  box-shadow:
+    inset 2px 2px 3px rgba(255,255,255,0.7),
+    inset -2px -2px 3px rgba(0,0,0,0.35),
+    0 2px 5px rgba(0,0,0,0.35);
+}
+
+/* ============================================================
+   场景切换过渡粒子：根据目标场景喷射不同形态的粒子
+   共4种形态，由JS动态创建并赋予飘落动画
+   ============================================================ */
+.transition-particle {
+  position: fixed;
+  top: 0;
+  z-index: 900;            /* 高于一切，覆盖整个切换过程 */
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+/* —— 花瓣（田园）：椭圆粉色，旋转飘落 —— */
+.tp-petal {
+  width: 12px;
+  height: 8px;
+  border-radius: 50% 0 50% 0;
+  background: linear-gradient(135deg, var(--p-color, #ffb3d9), var(--p-color2, #ff6b9d));
+  box-shadow: inset 1px 1px 2px rgba(255,255,255,0.6);
+}
+
+/* —— 星光（星际）：小白点 + 光晕，垂直下落带闪烁 —— */
+.tp-stardust {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: white;
+  box-shadow:
+    0 0 6px rgba(255,255,255,0.95),
+    0 0 12px var(--p-color, rgba(180,200,255,0.7));
+}
+
+/* —— 落叶（森林）：椭圆棕黄色，摇摆飘落 —— */
+.tp-leaf {
+  width: 16px;
+  height: 10px;
+  border-radius: 50% 0;
+  background: linear-gradient(135deg, var(--p-color, #d4a040), var(--p-color2, #8b4513));
+  box-shadow: inset 1px 1px 2px rgba(255,255,255,0.3);
+}
+
+/* —— 彩糖碎屑（糖果）：小圆柱条，多色高饱和 —— */
+.tp-sprinkle {
+  width: 8px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--p-color, #ff6b9d);
+  box-shadow: inset 1px 1px 1px rgba(255,255,255,0.6), inset -1px -1px 1px rgba(0,0,0,0.2);
+}
+
+/* —— 气泡（海底）：半透明圆泡，上浮 —— */
+.tp-bubble {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 30% 28%, rgba(255,255,255,0.9), rgba(180,230,255,0.3) 50%, transparent);
+  border: 0.5px solid rgba(255,255,255,0.4);
+  box-shadow: 0 0 8px rgba(180, 230, 255, 0.5);
+}
+
+/* —— 雪花（雪山）：微光冰晶点 —— */
+.tp-snowflake {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #ffffff, rgba(200,230,255,0.7) 60%);
+  box-shadow: 0 0 10px rgba(200, 240, 255, 0.8), 0 0 20px rgba(200, 240, 255, 0.3);
+}
+
+/* —— 全息碎片（赛博）：棱镜彩色方块 —— */
+.tp-hologram {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: linear-gradient(135deg, var(--p-color, #ff00c8), var(--p-color2, #00c8ff));
+  box-shadow: 0 0 12px var(--p-color, #ff00c8);
+}
+
+/* —— 沙粒（沙漠）：细小金色颗粒 —— */
+.tp-sand {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #f0d080, #c09838);
+  box-shadow: 0 0 4px rgba(200, 150, 50, 0.6);
+}
+
+/* ============================================================
+   场景装饰元素：通用样式 + 关键帧
+   ============================================================ */
+
+/* —— 云朵（田园）：白色圆球组合 + 模糊 + 水平飘动 —— */
+.deco-cloud {
+  position: absolute;
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 35%, #ffffff, #f0f4f8 70%, #dde7ee);
+  filter: blur(0.5px);
+  opacity: 0.92;
+  box-shadow:
+    20px 0 0 -4px #ffffff,
+    40px 6px 0 -8px #ffffff,
+    -20px 4px 0 -6px #ffffff,
+    -38px 8px 0 -12px #ffffff;
+}
+@keyframes drift {
+  0%   { transform: translateX(-30px); }
+  50%  { transform: translateX(30px); }
+  100% { transform: translateX(-30px); }
+}
+
+/* —— 树（田园）：圆形叠加的树冠 + 棕色树干 —— */
+/* 树干是稳定的支点（origin在底部），树冠围绕树干顶部轻微摇摆，模拟风吹 */
+.deco-tree { position: absolute; transform-origin: 50% 100%; }
+.deco-tree__foliage {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: var(--w, 140px);
+  height: var(--w, 140px);
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #9ccc65, #66bb6a 55%, #388e3c);
+  box-shadow:
+    -28px 18px 0 -10px #66bb6a,
+    28px 18px 0 -10px #66bb6a,
+    0 28px 0 -8px #4caf50;
+  /* 树冠摇摆：以底部为轴做小幅度旋转，叶子层独立变形 */
+  transform-origin: 50% 90%;
+  animation: treeSway var(--sway-dur, 5s) ease-in-out infinite;
+  animation-delay: var(--sway-delay, 0s);
+}
+/* 整棵树呼吸式倾斜：origin在树干底部，缓慢左右摆 */
+.deco-tree {
+  animation: treeLean var(--lean-dur, 7s) ease-in-out infinite;
+  animation-delay: var(--lean-delay, 0s);
+}
+@keyframes treeSway {
+  0%, 100% { transform: translateX(-50%) rotate(-1.5deg); }
+  50%      { transform: translateX(-50%) rotate(2.5deg); }
+}
+@keyframes treeLean {
+  0%, 100% { transform: translate(-50%, -100%) rotate(-0.6deg); }
+  50%      { transform: translate(-50%, -100%) rotate(1.2deg); }
+}
+.deco-tree__trunk {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 14%;
+  height: 30%;
+  background: linear-gradient(90deg, #6d4c2f, #8b6238 50%, #5d3f25);
+  border-radius: 4px;
+}
+
+/* —— 小花（田园）：彩色圆点 + 小茎 —— */
+.deco-flower {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c, #fff);
+  box-shadow:
+    -6px 0 0 var(--c, #fff),
+    6px 0 0 var(--c, #fff),
+    0 -6px 0 var(--c, #fff),
+    0 6px 0 var(--c, #fff);
+}
+.deco-flower::after {
+  content: '';
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  background: #ffeb3b;
+  border-radius: 50%;
+  top: 2px;
+  left: 2px;
+}
+
+/* —— 栅栏（田园）：repeating-linear-gradient模拟木板 —— */
+.deco-fence {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 60px;
+  background:
+    repeating-linear-gradient(90deg,
+      #c08855 0px, #c08855 16px,
+      transparent 16px, transparent 36px),
+    linear-gradient(180deg, transparent 0 8px, #a06b3f 8px 12px, transparent 12px),
+    linear-gradient(180deg, transparent 0 38px, #a06b3f 38px 42px, transparent 42px);
+  filter: drop-shadow(0 -2px 4px rgba(0,0,0,0.15));
+}
+
+/* —— 灌木丛（田园前景）：多个圆形叠加的蓬松草丛，可遮挡物体 —— */
+.deco-bush {
+  position: absolute;
+  transform-origin: 50% 100%;
+  animation: bushRustle var(--rustle-dur, 5s) ease-in-out infinite;
+  animation-delay: var(--rustle-delay, 0s);
+}
+.deco-bush::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50% 50% 40% 40% / 70% 70% 30% 30%;
+  background: radial-gradient(circle at 35% 30%, #aed581, #689f38 60%, #33691e);
+  box-shadow:
+    inset 6px 6px 10px rgba(255,255,255,0.25),
+    inset -8px -8px 14px rgba(0,0,0,0.25);
+}
+/* 蓬松感：左右两个小凸起 */
+.deco-bush::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: 130%;
+  height: 70%;
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(circle at 30% 40%, #9ccc65, #558b2f 70%);
+  z-index: -1;
+  opacity: 0.9;
+}
+@keyframes bushRustle {
+  0%, 100% { transform: translate(-50%, -50%) rotate(-1deg) scaleY(1); }
+  50%      { transform: translate(-50%, -50%) rotate(1.5deg) scaleY(0.98); }
+}
+
+/* —— 星星（星际）：闪烁的小白点 —— */
+/* 闪烁：透明度 + 缩放 + 光晕脉冲三层叠加，避免单调 */
+.deco-star {
+  position: absolute;
+  width: var(--s, 2px);
+  height: var(--s, 2px);
+  background: white;
+  border-radius: 50%;
+  box-shadow: 0 0 6px rgba(255,255,255,0.9);
+  animation: twinkle var(--dur, 3s) ease-in-out infinite;
+  animation-delay: var(--delay, 0s);
+}
+/* 部分大星星额外有十字光芒脉冲（用伪元素放射状光晕） */
+.deco-star.is-bright::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  transform: translate(-50%, -50%);
+  background:
+    radial-gradient(circle, rgba(255,255,255,0.9) 0%, transparent 60%);
+  animation: starPulse var(--dur, 3s) ease-in-out infinite;
+  animation-delay: var(--delay, 0s);
+}
+@keyframes twinkle {
+  0%, 100% { opacity: 0.15; transform: scale(0.6); box-shadow: 0 0 3px rgba(255,255,255,0.5); }
+  50%      { opacity: 1;   transform: scale(1.4); box-shadow: 0 0 10px rgba(255,255,255,1), 0 0 18px rgba(180,200,255,0.6); }
+}
+@keyframes starPulse {
+  0%, 100% { opacity: 0; transform: translate(-50%, -50%) scale(0.4); }
+  50%      { opacity: 0.9; transform: translate(-50%, -50%) scale(1.6); }
+}
+
+/* —— 流星（星际）：带尾迹的划过 —— */
+.deco-meteor {
+  position: absolute;
+  width: 2px;
+  height: 2px;
+  background: white;
+  border-radius: 50%;
+  box-shadow: 0 0 8px 2px rgba(255,255,255,0.9);
+}
+.deco-meteor::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 2px;
+  width: 90px;
+  height: 1px;
+  background: linear-gradient(90deg, white, transparent);
+  transform-origin: left center;
+}
+@keyframes meteorFall {
+  0%   { transform: translate(0, 0) rotate(35deg); opacity: 0; }
+  10%  { opacity: 1; }
+  90%  { opacity: 1; }
+  100% { transform: translate(420px, 300px) rotate(35deg); opacity: 0; }
+}
+
+/* —— 星球（星际）：径向渐变的发光球体 —— */
+.deco-planet {
+  position: absolute;
+  border-radius: 50%;
+  background: radial-gradient(circle at 30% 28%,
+    rgba(255,255,255,0.9), var(--p-c1, #b39ddb) 45%, var(--p-c2, #5e35b1) 100%);
+  box-shadow:
+    inset -8px -8px 18px rgba(0,0,0,0.4),
+    0 0 40px var(--p-glow, rgba(179,157,219,0.5));
+}
+.deco-planet--ring {
+  /* 带光环的星球：用伪元素绘制椭圆环 */
+}
+.deco-planet--ring::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 165%;
+  height: 32%;
+  transform: translate(-50%, -50%) rotate(-22deg);
+  border-radius: 50%;
+  border: 4px solid rgba(255, 220, 150, 0.55);
+  border-top-color: rgba(255, 220, 150, 0.15);
+  border-bottom-color: rgba(255, 220, 150, 0.15);
+  box-shadow: 0 0 10px rgba(255,220,150,0.3);
+}
+
+/* —— 陨石（星际前景）：不规则灰色岩石块，缓慢漂浮 + 自转，遮挡物体 —— */
+.deco-asteroid {
+  position: absolute;
+  border-radius: 42% 58% 55% 45% / 50% 45% 55% 50%;
+  background: radial-gradient(circle at 35% 30%, #b0a8b8, #6a5f7a 55%, #3a2f4a 100%);
+  box-shadow:
+    inset 8px 8px 14px rgba(255,255,255,0.18),
+    inset -10px -10px 18px rgba(0,0,0,0.5),
+    0 0 24px rgba(140, 100, 200, 0.35);
+  animation: asteroidFloat var(--float-dur, 8s) ease-in-out infinite,
+             asteroidSpin var(--spin-dur, 30s) linear infinite;
+  animation-delay: var(--float-delay, 0s), var(--spin-delay, 0s);
+}
+/* 陨石坑点缀 */
+.deco-asteroid::before,
+.deco-asteroid::after {
+  content: '';
+  position: absolute;
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 40%, #4a3f5a, #2a1f3a);
+  box-shadow: inset 1px 1px 2px rgba(255,255,255,0.2);
+}
+.deco-asteroid::before { width: 18%; height: 18%; top: 25%; left: 30%; }
+.deco-asteroid::after  { width: 12%; height: 12%; top: 55%; left: 60%; }
+@keyframes asteroidFloat {
+  0%, 100% { transform: translate(-50%, -50%) translateY(0); }
+  50%      { transform: translate(-50%, -50%) translateY(-14px); }
+}
+@keyframes asteroidSpin {
+  /* 自转：通过border-radius形变模拟岩石翻滚（真旋转会让光照错位，故用形变） */
+  0%   { border-radius: 42% 58% 55% 45% / 50% 45% 55% 50%; }
+  50%  { border-radius: 55% 45% 42% 58% / 45% 55% 50% 50%; }
+  100% { border-radius: 42% 58% 55% 45% / 50% 45% 55% 50%; }
+}
+
+/* —— 星云光晕（星际）：模糊的彩色块 —— */
+.deco-nebula {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(40px);
+  opacity: 0.55;
+  background: radial-gradient(circle, var(--n-c, #b388ff), transparent 70%);
+}
+
+/* —— 萤火虫（森林）：黄绿色小点随机移动 —— */
+/* —— 萤火虫（森林）：黄绿色小点沿随机路径飘动 —— */
+/* 飘动：8段关键帧组成的不规则轨迹（dx1~dx7/dy1~dy7 由JS随机生成）
+   每只萤火虫路径不同，再叠加亮度脉动，模拟真实飞舞 */
+.deco-firefly {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #d4ff7a;
+  box-shadow: 0 0 8px 2px rgba(212, 255, 122, 0.85);
+  animation:
+    fireflyFloat var(--dur, 9s) ease-in-out infinite,
+    fireflyGlow 1.6s ease-in-out infinite;
+  animation-delay: var(--delay, 0s), calc(var(--delay, 0s) - 0.4s);
+}
+@keyframes fireflyFloat {
+  0%   { transform: translate(0, 0); }
+  12%  { transform: translate(var(--dx1, 30px),  var(--dy1, -25px)); }
+  25%  { transform: translate(var(--dx2, -20px), var(--dy2, -50px)); }
+  37%  { transform: translate(var(--dx3, 25px),  var(--dy3, -30px)); }
+  50%  { transform: translate(var(--dx4, -35px), var(--dy4, -65px)); }
+  62%  { transform: translate(var(--dx5, 40px),  var(--dy5, -40px)); }
+  75%  { transform: translate(var(--dx6, -15px), var(--dy6, -20px)); }
+  87%  { transform: translate(var(--dx7, 30px),  var(--dy7, -45px)); }
+  100% { transform: translate(0, 0); }
+}
+/* 独立的亮度脉动：忽明忽暗，强化"萤火"质感 */
+@keyframes fireflyGlow {
+  0%, 100% { opacity: 0.25; box-shadow: 0 0 4px 1px rgba(212,255,122,0.4); }
+  50%      { opacity: 1;    box-shadow: 0 0 12px 4px rgba(212,255,122,0.95); }
+}
+
+/* —— 松树（森林）：堆叠三角形 —— */
+/* 整棵松树以底部为支点轻微摆动，三角形层各自有错峰呼吸，呈现风过松林 */
+.deco-pine {
+  position: absolute;
+  transform-origin: 50% 100%;
+  animation: pineSway var(--sway-dur, 6s) ease-in-out infinite;
+  animation-delay: var(--sway-delay, 0s);
+}
+.deco-pine__layer {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: var(--half, 40px) solid transparent;
+  border-right: var(--half, 40px) solid transparent;
+  border-bottom: var(--h, 60px) solid var(--pine-c, #1b5e20);
+  filter: drop-shadow(2px 2px 0 rgba(0,0,0,0.2));
+}
+@keyframes pineSway {
+  0%, 100% { transform: translate(-50%, -100%) rotate(-1deg); }
+  50%      { transform: translate(-50%, -100%) rotate(1.5deg); }
+}
+.deco-pine__trunk {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 10px;
+  height: 20px;
+  background: linear-gradient(90deg, #3e2723, #5d4037);
+  border-radius: 2px;
+}
+
+/* —— 蘑菇（森林）：半圆顶 + 白点 —— */
+.deco-mushroom { position: absolute; }
+.deco-mushroom__cap {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: var(--mw, 36px);
+  height: calc(var(--mw, 36px) * 0.7);
+  background: radial-gradient(circle at 35% 30%, #ff8a80, #d32f2f 70%, #8b0000);
+  border-radius: 50% 50% 50% 50% / 100% 100% 0 0;
+  box-shadow:
+    inset 6px 4px 0 -2px rgba(255,255,255,0.4),
+    inset 0 -4px 6px rgba(0,0,0,0.3);
+}
+.deco-mushroom__cap::before,
+.deco-mushroom__cap::after,
+.deco-mushroom__cap .dot {
+  content: '';
+  position: absolute;
+  background: #fff8e1;
+  border-radius: 50%;
+  width: 6px;
+  height: 6px;
+}
+.deco-mushroom__cap::before { top: 20%; left: 25%; }
+.deco-mushroom__cap::after  { top: 35%; right: 22%; width: 5px; height: 5px; }
+.deco-mushroom__stem {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 36%;
+  height: 45%;
+  background: linear-gradient(90deg, #efebe9, #d7ccc8 60%, #bcaaa4);
+  border-radius: 4px 4px 6px 6px;
+}
+
+/* —— 藤蔓（森林）：弯曲的CSS边框 —— */
+.deco-vine {
+  position: absolute;
+  width: 6px;
+  background: transparent;
+  border-right: 3px solid #4a6741;
+  border-radius: 50%;
+  box-shadow:
+    8px 10px 0 -2px #5d7c4f,
+    -4px 24px 0 -1px #4a6741,
+    6px 40px 0 -2px #5d7c4f;
+}
+
+/* —— 彩虹弧（糖果）：conic-gradient扇形 —— */
+.deco-rainbow {
+  position: absolute;
+  border-radius: 50%;
+  background: conic-gradient(
+    from 270deg,
+    #ff6b9d 0deg 12deg,
+    #ff9e6d 12deg 24deg,
+    #ffd56b 24deg 36deg,
+    #6dd49a 36deg 48deg,
+    #6dc1ff 48deg 60deg,
+    #b76dff 60deg 72deg,
+    transparent 72deg 360deg
+  );
+  mask: radial-gradient(circle, transparent 58%, black 60%, black 75%, transparent 76%);
+  -webkit-mask: radial-gradient(circle, transparent 58%, black 60%, black 75%, transparent 76%);
+  filter: blur(0.5px) saturate(1.2);
+  opacity: 0.85;
+}
+
+/* —— 棒棒糖柱（糖果）：条纹圆 + 棒 —— */
+.deco-lollipop { position: absolute; }
+.deco-lollipop__candy {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: var(--lw, 50px);
+  height: var(--lw, 50px);
+  border-radius: 50%;
+  background:
+    repeating-conic-gradient(from 0deg,
+      #ff6b9d 0deg 30deg,
+      #fff 30deg 60deg);
+  box-shadow:
+    inset 4px 4px 8px rgba(255,255,255,0.5),
+    inset -4px -4px 8px rgba(0,0,0,0.2),
+    0 4px 10px rgba(0,0,0,0.25);
+}
+.deco-lollipop__stick {
+  position: absolute;
+  top: var(--lw, 50px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: 5px;
+  height: 50px;
+  background: linear-gradient(90deg, #d7ccc8, #fff 50%, #bcaaa4);
+  border-radius: 3px;
+}
+
+/* —— 棉花糖云（糖果）：模糊粉白圆 —— */
+.deco-cotton {
+  position: absolute;
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 35%, #fff, #ffc1d9 60%, #ff9ec4);
+  filter: blur(1px);
+  opacity: 0.95;
+  box-shadow:
+    22px 4px 0 -2px #ffd6e7,
+    -22px 6px 0 -4px #ffd6e7,
+    0 -10px 0 -6px #fff;
+}
+
+/* ============================================================
+   场景装饰：4个新增场景的专属装饰
+   ============================================================ */
+
+/* —— 气泡（海底）：半透明圆形，缓慢上浮 —— */
+.deco-bubble {
+  position: absolute;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 28%, rgba(255,255,255,0.7), rgba(180,230,255,0.2) 60%, transparent);
+  border: 0.5px solid rgba(255,255,255,0.35);
+  box-shadow: 0 0 8px rgba(180, 230, 255, 0.3);
+  animation: bubbleRise var(--dur, 5s) ease-in-out infinite;
+  animation-delay: var(--delay, 0s);
+}
+@keyframes bubbleRise {
+  0%   { transform: translateY(20px) scale(0.85); opacity: 0.3; }
+  50%  { transform: translateY(-10px) scale(1.1); opacity: 0.8; }
+  100% { transform: translateY(-30px) scale(0.7); opacity: 0; }
+}
+
+/* —— 珊瑚（海底/前景）：分支状，用伪元素多段叠加 —— */
+.deco-coral {
+  position: absolute;
+  border-radius: 40% 40% 20% 20%;
+  background: radial-gradient(circle at 35% 30%, #ff9a8a, #e84848 60%, #a02020);
+  box-shadow: inset 4px 4px 8px rgba(255,255,255,0.3), inset -4px -4px 8px rgba(0,0,0,0.3);
+}
+.deco-coral::before,
+.deco-coral::after {
+  content: '';
+  position: absolute;
+  border-radius: 40% 40% 20% 20%;
+  background: inherit;
+  filter: brightness(0.85) saturate(1.2);
+}
+.deco-coral::before { width: 45%; height: 55%; top: -25%; left: 15%; transform: rotate(-20deg); }
+.deco-coral::after  { width: 35%; height: 45%; top: -20%; right: 10%; transform: rotate(25deg); }
+
+/* —— 海草（海底）：长条形曲线摆动 —— */
+.deco-seaweed {
+  position: absolute;
+  width: 8px;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #4a9830, #286820);
+  box-shadow: inset -2px -2px 4px rgba(0,0,0,0.3);
+  transform-origin: 50% 100%;
+  animation: seaweedSway var(--sway-dur, 6s) ease-in-out infinite;
+  animation-delay: var(--sway-delay, 0s);
+}
+@keyframes seaweedSway {
+  0%, 100% { transform: rotate(-3deg) scaleY(1); }
+  50%      { transform: rotate(3deg) scaleY(0.95); }
+}
+
+/* —— 雪花（雪山）：六角形或圆形，缓慢飘落 —— */
+.deco-snowflake {
+  position: absolute;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255,255,255,0.95), rgba(220,240,255,0.7) 50%, transparent);
+  box-shadow: 0 0 6px rgba(200,230,255,0.6);
+  animation: snowFall var(--dur, 10s) ease-in-out infinite;
+  animation-delay: var(--delay, 0s);
+}
+@keyframes snowFall {
+  0%   { transform: translateY(0) rotate(0deg) scale(1); opacity: 0; }
+  20%  { opacity: 0.9; }
+  80%  { opacity: 0.9; }
+  100% { transform: translateY(calc(100vh + 40px)) rotate(360deg) scale(0.5); opacity: 0; }
+}
+
+/* —— 冰锥/冰柱（雪山）：三角形向下 —— */
+.deco-ice-spike {
+  position: absolute;
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+  background: linear-gradient(180deg, #e0f0ff, #80b8e0 70%, #5088a8);
+  box-shadow: inset 4px 4px 8px rgba(255,255,255,0.5), inset -2px -2px 4px rgba(0,0,0,0.2);
+}
+
+/* —— 极光（雪山顶）：渐变弧形色带 —— */
+.deco-aurora {
+  position: absolute;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, rgba(100,255,180,0.35) 0%, rgba(100,200,255,0.2) 40%, transparent 70%);
+  filter: blur(40px);
+  animation: auroraDrift 8s ease-in-out infinite;
+}
+@keyframes auroraDrift {
+  0%, 100% { transform: translateX(-20px) scaleX(0.95); opacity: 0.8; }
+  50%      { transform: translateX(20px) scaleX(1.05); opacity: 1; }
+}
+
+/* —— 全息投影/数据方块（赛博）：矩形发光块浮空 —— */
+.deco-hologram {
+  position: absolute;
+  border-radius: 4px;
+  background: linear-gradient(135deg, rgba(255,0,200,0.4), rgba(0,200,255,0.3));
+  border: 1px solid rgba(200,0,255,0.5);
+  box-shadow: inset 0 0 10px rgba(100,0,255,0.3), 0 0 16px rgba(200,0,255,0.25);
+  animation: hologramPulse 3s ease-in-out infinite;
+}
+@keyframes hologramPulse {
+  0%, 100% { opacity: 0.6; transform: scale(1); }
+  50%      { opacity: 1; transform: scale(1.06); }
+}
+
+/* —— 网格光线（赛博）：细长光束，垂直/水平散落 —— */
+.deco-grid-line {
+  position: absolute;
+  background: linear-gradient(90deg, transparent, rgba(0,200,255,0.6), transparent);
+  height: 1px;
+  animation: gridScan 4s linear infinite;
+}
+@keyframes gridScan {
+  0%   { opacity: 0; }
+  25%  { opacity: 1; }
+  75%  { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* —— 霓虹面板（赛博前景）：大块发光装饰板 —— */
+.deco-neon-panel {
+  position: absolute;
+  border-radius: 8px;
+  background: linear-gradient(135deg, rgba(100,0,200,0.5), rgba(50,0,100,0.3));
+  border: 2px solid rgba(200,0,255,0.6);
+  box-shadow: 0 0 20px rgba(200,0,255,0.3), inset 0 0 30px rgba(100,0,200,0.2);
+  animation: neonFlicker 4s ease-in-out infinite;
+}
+@keyframes neonFlicker {
+  0%, 100% { border-color: rgba(200,0,255,0.6); box-shadow: 0 0 20px rgba(200,0,255,0.3); }
+  92%      { border-color: rgba(200,0,255,0.6); box-shadow: 0 0 20px rgba(200,0,255,0.3); }
+  93%      { border-color: rgba(200,0,255,0.2); box-shadow: 0 0 6px  rgba(200,0,255,0.1); }
+  94%      { border-color: rgba(200,0,255,0.6); box-shadow: 0 0 20px rgba(200,0,255,0.3); }
+  96%      { border-color: rgba(200,0,255,0.2); box-shadow: 0 0 6px  rgba(200,0,255,0.1); }
+  97%      { border-color: rgba(200,0,255,0.6); box-shadow: 0 0 20px rgba(200,0,255,0.3); }
+}
+
+/* —— 仙人掌（沙漠）：绿色柱状 + 刺 —— */
+.deco-cactus {
+  position: absolute;
+  border-radius: 8px 8px 4px 4px;
+  background: linear-gradient(90deg, #6a9a4a, #4a7a30 60%, #3a6820);
+  box-shadow: inset 4px 4px 8px rgba(255,255,255,0.2), inset -2px -2px 4px rgba(0,0,0,0.3);
+}
+.deco-cactus::before {
+  content: '';
+  position: absolute;
+  right: -12px;
+  top: 20%;
+  width: 20px;
+  height: 30px;
+  border-radius: 8px;
+  background: inherit;
+  filter: brightness(0.9);
+}
+.deco-cactus::after {
+  content: '';
+  position: absolute;
+  left: -8px;
+  top: 50%;
+  width: 14px;
+  height: 24px;
+  border-radius: 6px;
+  background: inherit;
+  filter: brightness(0.85);
+}
+
+/* —— 沙丘（沙漠前景）：波浪形连续沙堆 —— */
+.deco-dune {
+  position: absolute;
+  border-radius: 50% 50% 40% 40%;
+  background: radial-gradient(ellipse at 50% 30%, #d0a048, #b08038 60%, #886028);
+  box-shadow: inset 4px 4px 8px rgba(255,220,150,0.3), inset -4px -4px 8px rgba(0,0,0,0.2);
+}
+
+/* —— 地面纹理：每种场景不同 —— */
+.ground.grass {
+  background:
+    linear-gradient(180deg, transparent, rgba(0,0,0,0.08)),
+    repeating-linear-gradient(180deg,
+      rgba(255,255,255,0.06) 0 2px,
+      transparent 2px 8px),
+    linear-gradient(180deg, #aed581, #7cb342 70%, #558b2f);
+}
+.ground.grid {
+  background:
+    linear-gradient(180deg, transparent, rgba(0,0,0,0.35)),
+    linear-gradient(0deg, rgba(140, 90, 200, 0.35) 1px, transparent 1px) 0 0 / 100% 32px,
+    linear-gradient(90deg, rgba(140, 90, 200, 0.35) 1px, transparent 1px) 0 0 / 32px 100%,
+    linear-gradient(180deg, #4a2c6e, #2a1845);
+  box-shadow: inset 0 8px 20px rgba(180, 120, 255, 0.3);
+}
+.ground.forest {
+  background:
+    linear-gradient(180deg, transparent, rgba(0,0,0,0.3)),
+    radial-gradient(ellipse 10px 4px at 20% 30%, rgba(120, 80, 40, 0.6), transparent),
+    radial-gradient(ellipse 8px 3px at 60% 50%, rgba(100, 70, 30, 0.5), transparent),
+    radial-gradient(ellipse 12px 5px at 80% 70%, rgba(140, 90, 50, 0.5), transparent),
+    linear-gradient(180deg, #5d4037, #3e2723);
+}
+.ground.candy {
+  background:
+    linear-gradient(180deg, transparent, rgba(0,0,0,0.06)),
+    radial-gradient(circle 5px at 15% 25%, #fff, transparent),
+    radial-gradient(circle 5px at 45% 55%, #ffd6e7, transparent),
+    radial-gradient(circle 5px at 75% 35%, #fff, transparent),
+    radial-gradient(circle 5px at 30% 75%, #fff0a8, transparent),
+    radial-gradient(circle 5px at 85% 80%, #fff, transparent),
+    linear-gradient(180deg, #ffd1e8, #ffb3d1);
+}
+.ground.ocean {
+  background:
+    linear-gradient(180deg, transparent, rgba(0,0,0,0.25)),
+    radial-gradient(ellipse 100% 40% at 50% 100%, rgba(200, 230, 255, 0.2), transparent),
+    repeating-linear-gradient(92deg, transparent 0 20px, rgba(255,255,255,0.04) 20px 21px),
+    linear-gradient(180deg, #1888a8, #0a4870 60%, #0a2a4a);
+  box-shadow: inset 0 12px 30px rgba(100, 200, 255, 0.25);
+}
+.ground.snow {
+  background:
+    linear-gradient(180deg, transparent, rgba(200,220,240,0.15)),
+    radial-gradient(circle 3px at 20% 30%, rgba(255,255,255,0.6), transparent),
+    radial-gradient(circle 3px at 70% 55%, rgba(255,255,255,0.6), transparent),
+    radial-gradient(circle 2px at 45% 80%, rgba(255,255,255,0.5), transparent),
+    linear-gradient(180deg, #e0f0ff, #b0d0f0 50%, #80a8d0);
+  box-shadow: inset 0 8px 20px rgba(180, 220, 255, 0.4);
+}
+.ground.cyber {
+  background:
+    linear-gradient(180deg, transparent, rgba(200,0,255,0.2)),
+    linear-gradient(0deg, rgba(255,0,200,0.25) 1px, transparent 1px) 0 0 / 100% 28px,
+    linear-gradient(90deg, rgba(0,200,255,0.25) 1px, transparent 1px) 0 0 / 28px 100%,
+    linear-gradient(180deg, #1a0a2e, #0e0518);
+  box-shadow: inset 0 0 40px rgba(180, 0, 255, 0.2), inset 0 8px 30px rgba(0, 200, 255, 0.15);
+}
+.ground.desert {
+  background:
+    linear-gradient(180deg, transparent, rgba(0,0,0,0.18)),
+    radial-gradient(ellipse 60px 12px at 30% 40%, rgba(200,160,60,0.4), transparent),
+    radial-gradient(ellipse 80px 15px at 70% 60%, rgba(180,140,40,0.3), transparent),
+    radial-gradient(ellipse 50px 10px at 55% 80%, rgba(200,170,70,0.4), transparent),
+    linear-gradient(180deg, #d8a858, #b08038 60%, #8a6028);
+  box-shadow: inset 0 8px 20px rgba(180, 120, 40, 0.25);
+}
+
+/* ============================================================
+   关键帧动画
+   ============================================================ */
+@keyframes itemPop {
+  0%   { opacity: 0; transform: translate(-50%, -50%) perspective(500px) rotateX(28deg) rotateY(var(--ry,0deg)) scale(0.3); }
+  60%  { opacity: 1; transform: translate(-50%, -50%) perspective(500px) rotateX(28deg) rotateY(var(--ry,0deg)) scale(1.1); }
+  100% { opacity: 1; }
+}
+@keyframes itemVanish {
+  to { opacity: 0; transform: translate(-50%, -50%) perspective(500px) rotateX(28deg) rotateY(var(--ry,0deg)) scale(0.4); }
+}
+@keyframes emojiBob {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-2px); }
+}
+@keyframes numBump {
+  0%   { transform: scale(1); }
+  50%  { transform: scale(1.4); color: #ffe082; }
+  100% { transform: scale(1); }
+}
+@keyframes slotFill {
+  0%   { transform: scale(0.4) translateY(-30px); opacity: 0; }
+  60%  { transform: scale(1.15) translateY(0); opacity: 1; }
+  100% { transform: scale(1); }
+}
+@keyframes slotMatch {
+  0%   { transform: scale(1); }
+  40%  { transform: scale(1.35) rotate(-8deg); filter: brightness(1.6); }
+  100% { transform: scale(0); opacity: 0; }
+}
+
+/* ============================================================
+   胜利/失败 模态层
+   ============================================================ */
+.overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 100;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: rgba(10, 5, 25, 0.6);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  animation: overlayIn 0.4s var(--smooth);
+}
+.overlay.show { display: flex; }
+@keyframes overlayIn { from { opacity: 0; } to { opacity: 1; } }
+.modal {
+  background: linear-gradient(160deg, rgba(255,255,255,0.96), rgba(255,255,255,0.88));
+  border: 1px solid rgba(255,255,255,0.8);
+  border-radius: 28px;
+  padding: 36px 44px;
+  text-align: center;
+  box-shadow: 0 20px 60px rgba(0,0,0,0.4);
+  animation: modalIn 0.5s var(--bounce);
+  max-width: 88vw;
+}
+@keyframes modalIn {
+  from { transform: scale(0.6) translateY(40px); opacity: 0; }
+  to   { transform: scale(1) translateY(0); opacity: 1; }
+}
+.modal__emoji { font-size: 64px; line-height: 1; margin-bottom: 8px; }
+.modal__title {
+  font-family: var(--font-display);
+  font-size: 32px;
+  color: var(--text-dark);
+  margin-bottom: 8px;
+}
+.modal__sub { font-size: 15px; color: #5a5060; margin-bottom: 18px; }
+.modal__score {
+  font-family: var(--font-display);
+  font-size: 22px;
+  color: #ff5a7e;
+  margin-bottom: 22px;
+}
+.modal__btn {
+  border: none;
+  background: linear-gradient(135deg, #ff7eb3, #ff758c);
+  color: white;
+  font-family: var(--font-display);
+  font-size: 18px;
+  padding: 12px 32px;
+  border-radius: 999px;
+  cursor: pointer;
+  box-shadow: 0 8px 20px rgba(255, 100, 130, 0.5);
+  transition: transform 0.2s var(--bounce);
+}
+.modal__btn:hover { transform: translateY(-2px) scale(1.04); }
+.modal__btn:active { transform: scale(0.96); }
+
+/* ============================================================
+   开场提示
+   ============================================================ */
+.toast {
+  position: absolute;
+  top: 76px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  padding: 10px 22px;
+  background: var(--glass-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  color: white;
+  font-weight: 600;
+  font-size: 14px;
+  text-shadow: 0 1px 3px rgba(0,0,0,0.4);
+  box-shadow: var(--glass-shadow);
+  animation: toastIn 0.5s var(--bounce), toastOut 0.5s var(--smooth) 3.2s forwards;
+  pointer-events: none;
+  white-space: nowrap;
+}
+@keyframes toastIn  { from { opacity: 0; transform: translate(-50%, -20px); } to { opacity: 1; transform: translate(-50%, 0); } }
+@keyframes toastOut { to   { opacity: 0; transform: translate(-50%, -20px); } }
+
+/* ============================================================
+   响应式：移动端适配
+   ============================================================ */
+@media (max-width: 640px) {
+  .play-area { --default-size: 62px; top: 13%; bottom: 32%; }
+  .item { width: 62px; height: 62px; }
+  .item__emoji { font-size: 32px; }
+  .hud__pill { padding: 6px 12px; font-size: 13px; }
+  .hud__pill .num { font-size: 17px; }
+  .hud__scene { font-size: 14px; }
+  .slot { width: 40px; height: 40px; font-size: 22px; }
+  .basket { gap: 6px; padding: 10px 10px 8px; }
+  .basket-wrap { bottom: 72px; }
+  .tab { font-size: 12px; padding: 6px 10px; }
+  .btn-restart { font-size: 14px; padding: 8px 14px; }
+  .controls { padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); }
+  .modal { padding: 28px 30px; }
+  .modal__title { font-size: 26px; }
+}
+@media (max-height: 560px) {
+  .basket-wrap { bottom: 64px; }
+  .play-area { top: 14%; bottom: 34%; }
+}
+
+/* 减少动画偏好 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.1ms !important;
+  }
+}
+</style>
+</head>
+<body>
+
+<div class="game" id="game">
+
+  <!-- 场景背景层（渐变） -->
+  <div class="scene-bg" id="sceneBg"></div>
+
+  <!-- 场景装饰层（云/星/树等，由SceneManager动态填充） -->
+  <div class="scene-layer" id="sceneLayer"></div>
+
+  <!-- 前景装饰层（遮挡物体的近景装饰：树/蘑菇/棒棒糖等，制造物体半隐藏的真实感） -->
+  <div class="foreground-layer" id="foregroundLayer"></div>
+
+  <!-- 地面层 -->
+  <div class="ground" id="ground"></div>
+
+  <!-- 游戏物体散落区（3D立体物体） -->
+  <div class="play-area" id="playArea"></div>
+
+  <!-- 顶部HUD -->
+  <header class="hud">
+    <div class="hud__pill">
+      <span class="ico">⭐</span>
+      <span>得分</span>
+      <span class="num" id="scoreNum">0</span>
+    </div>
+    <div class="hud__pill hud__scene" id="sceneName">🌾 田园牧场</div>
+    <div class="hud__pill">
+      <span class="ico">🎯</span>
+      <span>剩余</span>
+      <span class="num" id="remainNum">36</span>
+    </div>
+  </header>
+
+  <!-- 收集篮 -->
+  <div class="basket-wrap">
+    <div class="basket" id="basket">
+      <!-- 7个slot由JS生成 -->
+    </div>
+  </div>
+
+  <!-- 控制栏 -->
+  <div class="controls">
+    <div class="scene-tabs" id="sceneTabs">
+      <!-- 场景标签由JS生成 -->
+    </div>
+    <button class="btn-restart" id="btnRestart">↻ 重新开始</button>
+  </div>
+
+  <!-- 开场提示 -->
+  <div class="toast" id="toast">点击立体小动物，集齐3个相同即可消除！</div>
+
+  <!-- 胜利/失败模态 -->
+  <div class="overlay" id="overlay">
+    <div class="modal">
+      <div class="modal__emoji" id="modalEmoji">🎉</div>
+      <div class="modal__title" id="modalTitle">大功告成！</div>
+      <div class="modal__sub" id="modalSub">所有小动物都被你抓住啦</div>
+      <div class="modal__score" id="modalScore">最终得分：0</div>
+      <button class="modal__btn" id="modalBtn">再来一局</button>
+    </div>
+  </div>
+
+</div>
+
+<script>
+/* ============================================================
+   场景数据定义：4个视觉风格截然不同的立体场景
+   每个场景包含：背景渐变、装饰元素数组、地面风格、
+                物体Emoji、物体基座颜色（马卡龙色系）、收集篮图标
+   ============================================================ */
+const SCENES = [
+  /* —— 1. 田园牧场：明亮、温暖、童话风 —— */
+  {
+    id: 'pastoral',
+    name: '🌾 田园牧场',
+    bgGradient: 'linear-gradient(180deg, #7ec8e3 0%, #aee0ef 38%, #cdeec0 68%, #c7e9b4 100%)',
+    groundClass: 'grass',
+    basketEmoji: '🧺',
+    /* 切换到此场景时飘散的过渡粒子（花瓣） */
+    transitionParticle: { type: 'petal', count: 28 },
+    cardEmojis: ['🦢', '🐓', '🐑', '🐄', '🐖', '🦃', '🐴', '🐇'],
+    /* 暖木色系马卡龙，但每个色相略有差异以保证可辨识 */
+    cardColors: [
+      ['#f0e0c8', '#a8895c'], // 🦢 奶白木
+      ['#e8a672', '#a85f2e'], // 🐓 赤陶
+      ['#dcc4a8', '#9b7b4f'], // 🐑 羊毛米
+      ['#f5dcb8', '#b08850'], // 🐄 牛奶黄
+      ['#f2b8b8', '#c47070'], // 🐖 粉桃木
+      ['#c8a070', '#7a5530'], // 🦃 栗木
+      ['#d8c0a0', '#8a6a40'], // 🐴 深麦色
+      ['#e8d8d0', '#9a7a68'], // 🐇 奶茶色
+    ],
+    /* 装饰元素：位置以百分比表示（远景层，在物体下方） */
+    decorations: [
+      { type: 'cloud',   x: 12, y: 10, size: 70,  anim: 'drift', dur: 22 },
+      { type: 'cloud',   x: 55, y: 6,  size: 55,  anim: 'drift', dur: 28 },
+      { type: 'cloud',   x: 78, y: 14, size: 80,  anim: 'drift', dur: 18 },
+      { type: 'fence',   x: 0,  y: 0 },
+      // 花朵由SceneManager按类型批量生成
+      { type: 'flowers', count: 22 },
+    ],
+    /* 前景装饰（位于物体之上，用于遮挡部分物体制造"藏在草丛后"的真实感） */
+    foregroundDecorations: [
+      { type: 'tree',    x: 6,  y: 64, size: 150 },
+      { type: 'tree',    x: 92, y: 70, size: 130 },
+      { type: 'tree',    x: 50, y: 60, size: 110 },
+      { type: 'bush',    x: 22, y: 80, size: 90 },
+      { type: 'bush',    x: 75, y: 82, size: 100 },
+    ],
+  },
+
+  /* —— 2. 星际迷航：深邃、神秘、霓虹科技感 —— */
+  {
+    id: 'cosmic',
+    name: '🌌 星际迷航',
+    bgGradient: 'radial-gradient(ellipse at 50% 35%, #2a1a5e 0%, #1a0f3e 40%, #0a0520 100%)',
+    groundClass: 'grid',
+    basketEmoji: '🛸',
+    /* 切换到此场景时飘散的过渡粒子（星光） */
+    transitionParticle: { type: 'stardust', count: 36 },
+    cardEmojis: ['🚀', '🛸', '🌕', '🪐', '⭐', '👽', '🌌', '☄️'],
+    /* 金属银蓝系，带冷色调霓虹光 */
+    cardColors: [
+      ['#c5d4e8', '#5a7090'], // 🚀 银钢
+      ['#b8c8e8', '#4a6090'], // 🛸 钴蓝
+      ['#ece6c8', '#9a8858'], // 🌕 月光银
+      ['#d0bcd8', '#6a5078'], // 🪐 土星紫
+      ['#f0e0a0', '#a08040'], // ⭐ 恒星金
+      ['#b8e8d8', '#508878'], // 👽 薄荷绿
+      ['#a0b8e8', '#3a4878'], // 🌌 深空蓝
+      ['#e8c8a0', '#9a6830'], // ☄️ 陨石橙
+    ],
+    decorations: [
+      { type: 'nebula',  x: 20, y: 25, size: 220, color: 'rgba(179,136,255,0.7)' },
+      { type: 'nebula',  x: 75, y: 18, size: 260, color: 'rgba(255,107,157,0.55)' },
+      { type: 'nebula',  x: 50, y: 55, size: 200, color: 'rgba(100,180,255,0.5)' },
+      { type: 'planet',  x: 14, y: 22, size: 70, c1: '#b39ddb', c2: '#4527a0', glow: 'rgba(149,117,205,0.6)' },
+      { type: 'planet',  x: 48, y: 12, size: 45, c1: '#80deea', c2: '#00838f', glow: 'rgba(77,208,225,0.6)' },
+      { type: 'stars',   count: 120 },
+      { type: 'meteor',  x: 70, y: 5,  delay: 0 },
+      { type: 'meteor',  x: 30, y: 8,  delay: 3 },
+    ],
+    /* 前景：带光环的星球 + 漂浮陨石块，部分压在物体上方制造"漂浮遮挡" */
+    foregroundDecorations: [
+      { type: 'planet',  x: 82, y: 30, size: 95, c1: '#ffcc80', c2: '#e65100', glow: 'rgba(255,167,38,0.6)', ring: true },
+      { type: 'asteroid', x: 30, y: 78, size: 60 },
+      { type: 'asteroid', x: 68, y: 85, size: 75 },
+      { type: 'asteroid', x: 15, y: 72, size: 50 },
+    ],
+  },
+
+  /* —— 3. 魔法森林：幽暗、神秘、生物发光 —— */
+  {
+    id: 'forest',
+    name: '🌲 魔法森林',
+    bgGradient: 'linear-gradient(180deg, #1a3a2a 0%, #2d1b4e 50%, #1a0f2e 100%)',
+    groundClass: 'forest',
+    basketEmoji: '📜',
+    /* 切换到此场景时飘散的过渡粒子（落叶） */
+    transitionParticle: { type: 'leaf', count: 30 },
+    cardEmojis: ['🧙', '🐉', '🦄', '🍄', '🔮', '🧝', '🪄', '🌳'],
+    /* 木纹深棕系，带魔法色调 */
+    cardColors: [
+      ['#8b6f9c', '#4a3858'], // 🧙 法师紫木
+      ['#7a9c6f', '#3a5230'], // 🐉 龙鳞绿
+      ['#e8c8f0', '#9858a8'], // 🦄 独角粉
+      ['#d87858', '#7a3520'], // 🍄 蘑菇红
+      ['#7ca8d8', '#2a4870'], // 🔮 水晶蓝
+      ['#a8c878', '#4a6830'], // 🧝 精灵绿
+      ['#d4b888', '#7a5a38'], // 🪄 魔杖金
+      ['#7a6a42', '#3a2a18'], // 🌳 古树棕
+    ],
+    decorations: [
+      { type: 'firefly',  count: 28 },
+      { type: 'pine',     x: 4,  y: 50, size: 200, color: '#1b5e20' },
+      { type: 'pine',     x: 96, y: 62, size: 140, color: '#2e7d32' },
+      { type: 'vine',     x: 0,  y: 10, h: 50 },
+      { type: 'vine',     x: 97, y: 15, h: 60 },
+    ],
+    /* 前景：近处的松树 + 大蘑菇，把物体半藏在树丛蘑菇后 */
+    foregroundDecorations: [
+      { type: 'pine',     x: 16, y: 60, size: 160, color: '#2e7d32' },
+      { type: 'pine',     x: 88, y: 58, size: 190, color: '#1b5e20' },
+      { type: 'pine',     x: 70, y: 54, size: 140, color: '#1b5e20' },
+      { type: 'mushroom', x: 25, y: 82, size: 52 },
+      { type: 'mushroom', x: 60, y: 86, size: 46 },
+      { type: 'mushroom', x: 45, y: 80, size: 58 },
+      { type: 'mushroom', x: 80, y: 84, size: 40 },
+    ],
+  },
+
+  /* —— 4. 糖果乐园：粉嫩、甜蜜、超饱和 —— */
+  {
+    id: 'candy',
+    name: '🍭 糖果乐园',
+    bgGradient: 'linear-gradient(180deg, #ffd6e7 0%, #ffe8c8 50%, #fff4d6 100%)',
+    groundClass: 'candy',
+    basketEmoji: '🎁',
+    /* 切换到此场景时飘散的过渡粒子（彩糖碎屑） */
+    transitionParticle: { type: 'sprinkle', count: 40 },
+    cardEmojis: ['🍭', '🍬', '🧁', '🍩', '🍫', '🍦', '🍿', '🍪'],
+    /* 糖果色系：亮粉、亮黄、亮紫等高饱和度 */
+    cardColors: [
+      ['#ff8ab8', '#c04078'], // 🍭 亮粉
+      ['#ffd06b', '#d09020'], // 🍬 亮黄
+      ['#d8a8e8', '#7848a0'], // 🧁 亮紫
+      ['#ffb0a8', '#c05050'], // 🍩 珊瑚
+      ['#c89068', '#6a4028'], // 🍫 巧克力
+      ['#a8e0e0', '#488898'], // 🍦 薄荷
+      ['#f0d080', '#b89038'], // 🍿 爆米花金
+      ['#d0a090', '#7a5a48'], // 🍪 饼干脆
+    ],
+    decorations: [
+      { type: 'rainbow', x: 30, y: 8,  size: 320 },
+      { type: 'rainbow', x: 75, y: 18, size: 220 },
+      { type: 'cotton',  x: 10, y: 12, size: 70 },
+      { type: 'cotton',  x: 88, y: 8,  size: 60 },
+      { type: 'cotton',  x: 50, y: 6,  size: 80 },
+    ],
+    /* 前景：棒棒糖柱立在物体前方，制造糖果丛遮挡 */
+    foregroundDecorations: [
+      { type: 'lollipop', x: 8,  y: 62, size: 60 },
+      { type: 'lollipop', x: 90, y: 66, size: 55 },
+      { type: 'lollipop', x: 22, y: 78, size: 50 },
+      { type: 'lollipop', x: 78, y: 80, size: 52 },
+      { type: 'lollipop', x: 50, y: 85, size: 58 },
+    ],
+  },
+
+  /* —— 5. 🏖️ 海底秘境：碧蓝水下、珊瑚海藻、气泡粼粼 —— */
+  {
+    id: 'ocean',
+    name: '🏖️ 海底秘境',
+    bgGradient: 'linear-gradient(180deg, #0a3a6a 0%, #0a5a8a 30%, #2080a0 60%, #40a0b0 100%)',
+    groundClass: 'ocean',
+    basketEmoji: '🐚',
+    transitionParticle: { type: 'bubble', count: 34 },
+    cardEmojis: ['🐠', '🐟', '🐡', '🦀', '🐙', '🦑', '🐚', '🪸'],
+    cardColors: [
+      ['#7ac8e8', '#286888'], // 🐠 热带蓝
+      ['#78c8a0', '#286848'], // 🐟 鱼鳞绿
+      ['#f0c060', '#907030'], // 🐡 黄鲀
+      ['#e87858', '#a03820'], // 🦀 珊瑚红
+      ['#e8a0c0', '#885068'], // 🐙 章鱼粉
+      ['#d0a0ff', '#60408a'], // 🦑 紫乌贼
+      ['#f0e0c8', '#a08858'], // 🐚 贝壳米
+      ['#ffb0a0', '#b04838'], // 🪸 珊瑚橙
+    ],
+    decorations: [
+      { type: 'seaweed',  count: 8 },
+      { type: 'bubble',   count: 24 },
+      { type: 'coral',    x: 10, y: 75, size: 70 },
+      { type: 'coral',    x: 88, y: 78, size: 60 },
+    ],
+    foregroundDecorations: [
+      { type: 'coral',    x: 50, y: 82, size: 90 },
+      { type: 'coral',    x: 25, y: 80, size: 65 },
+      { type: 'coral',    x: 72, y: 84, size: 75 },
+    ],
+  },
+
+  /* —— 6. 🏔️ 雪山冰原：蓝白极光、冰晶雪花、寂静凛冽 —— */
+  {
+    id: 'snow',
+    name: '🏔️ 雪山冰原',
+    bgGradient: 'linear-gradient(180deg, #2a3a6a 0%, #4a6a9a 30%, #8ab0d8 60%, #c8e8f0 100%)',
+    groundClass: 'snow',
+    basketEmoji: '🧊',
+    transitionParticle: { type: 'snowflake', count: 50 },
+    cardEmojis: ['🐧', '⛄', '❄️', '🦌', '🎄', '🛷', '🏔️', '🧊'],
+    cardColors: [
+      ['#2a2a3a', '#8a8aa0'], // 🐧 企鹅黑白
+      ['#d8e0e8', '#888a90'], // ⛄ 雪人灰白
+      ['#e0f0ff', '#a0c8e8'], // ❄️ 冰晶蓝白
+      ['#c8a880', '#8a6848'], // 🦌 驯鹿棕
+      ['#58a848', '#286828'], // 🎄 圣诞松绿
+      ['#e83030', '#981010'], // 🛷 雪橇红
+      ['#a0b8d8', '#506080'], // 🏔️ 山岳蓝灰
+      ['#c8e8f0', '#78a8b8'], // 🧊 冰块透明蓝
+    ],
+    decorations: [
+      { type: 'snowflake', count: 60 },
+      { type: 'ice-spike', count: 6 },
+      { type: 'aurora',    x: 50, y: 15, size: 400 },
+    ],
+    foregroundDecorations: [
+      { type: 'ice-spike', x: 8,  y: 60, size: 120 },
+      { type: 'ice-spike', x: 92, y: 65, size: 100 },
+      { type: 'ice-spike', x: 35, y: 78, size: 80 },
+      { type: 'ice-spike', x: 65, y: 82, size: 90 },
+    ],
+  },
+
+  /* —— 7. 🏙️ 赛博都市：霓虹紫粉、全息网格、数据流光 —— */
+  {
+    id: 'cyber',
+    name: '🏙️ 赛博都市',
+    bgGradient: 'radial-gradient(ellipse at 50% 50%, #1a0a2e 0%, #0a0520 40%, #000010 100%)',
+    groundClass: 'cyber',
+    basketEmoji: '📀',
+    transitionParticle: { type: 'hologram', count: 45 },
+    cardEmojis: ['🤖', '💻', '📡', '🖥️', '🔋', '🎮', '🕹️', '📀'],
+    cardColors: [
+      ['#708090', '#383848'], // 🤖 机器人灰
+      ['#e050ff', '#9020a8'], // 💻 霓虹紫
+      ['#20d0ff', '#1080b0'], // 📡 信号蓝
+      ['#ff3090', '#a01848'], // 🖥️ 粉红屏
+      ['#30ffb0', '#189860'], // 🔋 能量绿
+      ['#ff6020', '#a03808'], // 🎮 电玩橙
+      ['#ffd020', '#b89008'], // 🕹️ 摇杆金
+      ['#c0d0e0', '#687890'], // 📀 光碟银
+    ],
+    decorations: [
+      { type: 'hologram',  count: 12 },
+      { type: 'grid-line', count: 20 },
+    ],
+    foregroundDecorations: [
+      { type: 'neon-panel', x: 4,  y: 55, size: 150 },
+      { type: 'neon-panel', x: 93, y: 58, size: 130 },
+      { type: 'neon-panel', x: 45, y: 80, size: 110 },
+    ],
+  },
+
+  /* —— 8. 🌵 沙漠绿洲：暖沙落日、仙人掌、星夜 —— */
+  {
+    id: 'desert',
+    name: '🌵 沙漠绿洲',
+    bgGradient: 'linear-gradient(180deg, #f07830 0%, #e8a040 30%, #d8c060 60%, #a08848 100%)',
+    groundClass: 'desert',
+    basketEmoji: '🏺',
+    transitionParticle: { type: 'sand', count: 30 },
+    cardEmojis: ['🐪', '🐫', '🦎', '🦂', '🐍', '🌵', '🌴', '🏜️'],
+    cardColors: [
+      ['#d0b080', '#886848'], // 🐪 骆驼褐
+      ['#c0a070', '#785838'], // 🐫 双峰驼
+      ['#88a848', '#406820'], // 🦎 蜥蜴绿
+      ['#d8a028', '#987018'], // 🦂 蝎子金
+      ['#a08858', '#685038'], // 🐍 蛇皮棕
+      ['#68a848', '#306820'], // 🌵 仙人掌绿
+      ['#60b858', '#208828'], // 🌴 椰树绿
+      ['#e8c068', '#a07828'], // 🏜️ 沙丘金
+    ],
+    decorations: [
+      { type: 'dune',      count: 5 },
+      { type: 'cactus',    x: 8,  y: 60, size: 90 },
+      { type: 'cactus',    x: 92, y: 64, size: 80 },
+    ],
+    foregroundDecorations: [
+      { type: 'cactus',    x: 25, y: 68, size: 110 },
+      { type: 'cactus',    x: 75, y: 72, size: 95 },
+      { type: 'cactus',    x: 55, y: 78, size: 85 },
+      { type: 'dune',      x: 12, y: 88, size: 160 },
+      { type: 'dune',      x: 80, y: 90, size: 180 },
+    ],
+  },
+];
+
+/* ============================================================
+   Renderer 类：负责把场景装饰定义渲染成真实DOM
+   每种装饰类型对应一个绘制方法，用纯CSS实现立体/动画效果
+   ============================================================ */
+class Renderer {
+  constructor(layerEl) {
+    this.layer = layerEl;
+  }
+
+  /* 统一入口：根据装饰对象的type分发到对应绘制方法 */
+  render(deco) {
+    const el = document.createElement('div');
+    el.className = 'deco-' + deco.type;
+    el.style.left = deco.x + '%';
+    el.style.top = deco.y + '%';
+
+    switch (deco.type) {
+      case 'cloud':       this._cloud(el, deco); break;
+      case 'tree':        this._tree(el, deco); break;
+      case 'bush':        this._bush(el, deco); break;
+      case 'flowers':     return this._flowers(deco);   // 批量生成多个
+      case 'fence':       this._fence(el, deco); break;
+      case 'star':        this._star(el, deco); break;
+      case 'stars':       return this._stars(deco);     // 批量生成
+      case 'meteor':      this._meteor(el, deco); break;
+      case 'planet':      this._planet(el, deco); break;
+      case 'asteroid':    this._asteroid(el, deco); break;
+      case 'nebula':      this._nebula(el, deco); break;
+      case 'firefly':     return this._fireflies(deco); // 批量
+      case 'pine':        this._pine(el, deco); break;
+      case 'mushroom':    this._mushroom(el, deco); break;
+      case 'vine':        this._vine(el, deco); break;
+      case 'rainbow':     this._rainbow(el, deco); break;
+      case 'lollipop':    this._lollipop(el, deco); break;
+      case 'cotton':      this._cotton(el, deco); break;
+      // 8个场景扩充：新增装饰类型
+      case 'seaweed':     return this._seaweed(deco);   // 批量
+      case 'bubble':      return this._bubbles(deco);   // 批量
+      case 'coral':       this._coral(el, deco); break;
+      case 'snowflake':   return this._snowflakes(deco); // 批量
+      case 'ice-spike':   this._iceSpike(el, deco); break;
+      case 'aurora':      this._aurora(el, deco); break;
+      case 'hologram':    return this._holograms(deco); // 批量
+      case 'grid-line':   return this._gridLines(deco); // 批量
+      case 'neon-panel':  this._neonPanel(el, deco); break;
+      case 'cactus':      this._cactus(el, deco); break;
+      case 'dune':        this._dune(el, deco); break;
+    }
+    return [el];
+  }
+
+  /* —— 田园：云朵 —— */
+  _cloud(el, d) {
+    el.style.width = d.size + 'px';
+    el.style.height = (d.size * 0.55) + 'px';
+    if (d.anim) el.style.animation = `${d.anim} ${d.dur}s ease-in-out infinite`;
+  }
+
+  /* —— 田园：树（圆形树冠叠加 + 树干）—— */
+  /* 注入随机的摇摆时长与延迟，让每棵树节奏不同，避免整齐划一 */
+  _tree(el, d) {
+    el.style.width = d.size + 'px';
+    el.style.height = d.size * 1.3 + 'px';
+    el.style.transform = 'translate(-50%, -100%)';
+    el.style.setProperty('--w', d.size + 'px');
+    el.style.setProperty('--sway-dur', (4 + Math.random() * 3) + 's');
+    el.style.setProperty('--sway-delay', (-Math.random() * 5) + 's');
+    el.style.setProperty('--lean-dur', (6 + Math.random() * 4) + 's');
+    el.style.setProperty('--lean-delay', (-Math.random() * 6) + 's');
+    el.innerHTML = '<div class="deco-tree__foliage"></div><div class="deco-tree__trunk"></div>';
+  }
+
+  /* —— 田园：批量花朵（散布在地面区域）—— */
+  _flowers(d) {
+    const els = [];
+    const palette = ['#ff6b9d', '#ffd166', '#ef476f', '#ffffff', '#a78bfa'];
+    for (let i = 0; i < d.count; i++) {
+      const f = document.createElement('div');
+      f.className = 'deco-flower';
+      f.style.left = (Math.random() * 96 + 2) + '%';
+      // 花朵只在地面区域（容器下方65%~95%）
+      f.style.top = (Math.random() * 28 + 68) + '%';
+      const c = palette[i % palette.length];
+      f.style.setProperty('--c', c);
+      const scale = 0.7 + Math.random() * 0.6;
+      f.style.transform = `scale(${scale})`;
+      els.push(f);
+    }
+    return els;
+  }
+
+  /* —— 田园：栅栏（铺满底部）—— */
+  _fence(el, d) {
+    el.style.left = '0';
+    el.style.right = '0';
+    el.style.bottom = '0';
+    el.style.top = 'auto';
+    el.style.width = '100%';
+  }
+
+  /* —— 田园前景：灌木丛（蓬松草丛，遮挡物体）—— */
+  _bush(el, d) {
+    el.style.width = d.size + 'px';
+    el.style.height = (d.size * 0.7) + 'px';
+    el.style.transform = 'translate(-50%, -50%)';
+    el.style.setProperty('--rustle-dur', (4 + Math.random() * 3) + 's');
+    el.style.setProperty('--rustle-delay', (-Math.random() * 5) + 's');
+  }
+
+  /* —— 星际：单颗星星 —— */
+  _star(el, d) {
+    el.style.setProperty('--s', (d.size || 2) + 'px');
+    el.style.setProperty('--dur', (2 + Math.random() * 3) + 's');
+    el.style.setProperty('--delay', (Math.random() * 4) + 's');
+  }
+
+  /* —— 星际：批量星星 —— */
+  /* 85%普通星点，15%亮星（带十字光芒脉冲），各自闪烁节奏不同 */
+  _stars(d) {
+    const els = [];
+    for (let i = 0; i < d.count; i++) {
+      const s = document.createElement('div');
+      s.className = 'deco-star';
+      s.style.left = (Math.random() * 100) + '%';
+      s.style.top = (Math.random() * 75) + '%'; // 避开地面网格
+      const isBright = Math.random() < 0.15;
+      const size = isBright ? 3 : 2;
+      if (isBright) s.classList.add('is-bright');
+      s.style.setProperty('--s', size + 'px');
+      s.style.setProperty('--dur', (1.8 + Math.random() * 3.2) + 's');
+      s.style.setProperty('--delay', (Math.random() * 4) + 's');
+      els.push(s);
+    }
+    return els;
+  }
+
+  /* —— 星际：流星 —— */
+  _meteor(el, d) {
+    el.style.width = '2px';
+    el.style.height = '2px';
+    el.style.animation = `meteorFall ${5 + Math.random() * 3}s ease-in ${d.delay || 0}s infinite`;
+  }
+
+  /* —— 星际：星球（径向渐变 + 光环可选）—— */
+  _planet(el, d) {
+    el.style.width = d.size + 'px';
+    el.style.height = d.size + 'px';
+    el.style.transform = 'translate(-50%, -50%)';
+    el.style.setProperty('--p-c1', d.c1);
+    el.style.setProperty('--p-c2', d.c2);
+    el.style.setProperty('--p-glow', d.glow);
+    if (d.ring) el.classList.add('deco-planet--ring');
+  }
+
+  /* —— 星际前景：陨石（不规则岩石，漂浮+形变自转，遮挡物体）—— */
+  _asteroid(el, d) {
+    el.style.width = d.size + 'px';
+    el.style.height = d.size + 'px';
+    el.style.transform = 'translate(-50%, -50%)';
+    el.style.setProperty('--float-dur', (6 + Math.random() * 4) + 's');
+    el.style.setProperty('--float-delay', (-Math.random() * 6) + 's');
+    el.style.setProperty('--spin-dur', (24 + Math.random() * 16) + 's');
+    el.style.setProperty('--spin-delay', (-Math.random() * 20) + 's');
+  }
+
+  /* —— 星际：星云光晕（模糊彩色块）—— */
+  _nebula(el, d) {
+    el.style.width = d.size + 'px';
+    el.style.height = d.size + 'px';
+    el.style.transform = 'translate(-50%, -50%)';
+    el.style.setProperty('--n-c', d.color);
+  }
+
+  /* —— 森林：批量萤火虫（随机轨迹）—— */
+  _fireflies(d) {
+    const els = [];
+    for (let i = 0; i < d.count; i++) {
+      const f = document.createElement('div');
+      f.className = 'deco-firefly';
+      f.style.left = (Math.random() * 100) + '%';
+      f.style.top = (Math.random() * 80 + 10) + '%';
+      f.style.setProperty('--dur', (7 + Math.random() * 6) + 's');
+      f.style.setProperty('--delay', (-Math.random() * 8) + 's');
+      // 7段随机漂浮偏移：范围更大（-50~50px），轨迹更自然蜿蜒
+      const r = () => (Math.random() * 100 - 50) + 'px';
+      for (let k = 1; k <= 7; k++) {
+        f.style.setProperty('--dx' + k, r());
+        f.style.setProperty('--dy' + k, r());
+      }
+      els.push(f);
+    }
+    return els;
+  }
+
+  /* —— 森林：松树（堆叠三角形）—— */
+  _pine(el, d) {
+    el.style.width = d.size + 'px';
+    el.style.height = d.size * 1.4 + 'px';
+    el.style.transform = 'translate(-50%, -100%)';
+    el.style.setProperty('--pine-c', d.color);
+    // 每棵松树独立摇摆节奏
+    el.style.setProperty('--sway-dur', (5 + Math.random() * 4) + 's');
+    el.style.setProperty('--sway-delay', (-Math.random() * 6) + 's');
+    // 三层三角形，从大到小
+    const layers = 3;
+    let html = '';
+    for (let i = 0; i < layers; i++) {
+      const half = (d.size / 2) * (1 - i * 0.18);
+      const h = d.size * 0.42;
+      const bottom = i * (d.size * 0.28);
+      html += `<div class="deco-pine__layer" style="bottom:${bottom}px; --half:${half}px; --h:${h}px;"></div>`;
+    }
+    html += '<div class="deco-pine__trunk"></div>';
+    el.innerHTML = html;
+  }
+
+  /* —— 森林：蘑菇（半圆顶 + 白点 + 茎）—— */
+  _mushroom(el, d) {
+    el.style.width = d.size + 'px';
+    el.style.height = d.size * 1.3 + 'px';
+    el.style.transform = 'translate(-50%, -100%)';
+    el.style.setProperty('--mw', d.size + 'px');
+    el.innerHTML = '<div class="deco-mushroom__cap"><span class="dot" style="top:55%;left:45%;"></span></div><div class="deco-mushroom__stem"></div>';
+  }
+
+  /* —— 森林：藤蔓 —— */
+  _vine(el, d) {
+    el.style.width = '6px';
+    el.style.height = d.h + 'px';
+    el.style.transform = 'translateX(-50%)';
+  }
+
+  /* —— 糖果：彩虹弧（conic-gradient + mask环切）—— */
+  _rainbow(el, d) {
+    el.style.width = d.size + 'px';
+    el.style.height = d.size + 'px';
+    el.style.transform = 'translate(-50%, -50%)';
+  }
+
+  /* —— 糖果：棒棒糖柱 —— */
+  _lollipop(el, d) {
+    el.style.width = d.size + 'px';
+    el.style.height = (d.size + 50) + 'px';
+    el.style.transform = 'translate(-50%, -100%)';
+    el.style.setProperty('--lw', d.size + 'px');
+    el.innerHTML = '<div class="deco-lollipop__candy"></div><div class="deco-lollipop__stick"></div>';
+  }
+
+  /* —— 糖果：棉花糖云 —— */
+  _cotton(el, d) {
+    el.style.width = d.size + 'px';
+    el.style.height = (d.size * 0.6) + 'px';
+    el.style.transform = 'translate(-50%, -50%)';
+  }
+
+  /* —— 海底：批量海草（长条形曲线）—— */
+  _seaweed(d) {
+    const els = [];
+    for (let i = 0; i < d.count; i++) {
+      const w = document.createElement('div');
+      w.className = 'deco-seaweed';
+      w.style.left = (Math.random() * 100) + '%';
+      w.style.top = (Math.random() * 25 + 60) + '%';
+      w.style.height = (20 + Math.random() * 60) + 'px';
+      w.style.setProperty('--sway-dur', (4 + Math.random() * 4) + 's');
+      w.style.setProperty('--sway-delay', (-Math.random() * 5) + 's');
+      els.push(w);
+    }
+    return els;
+  }
+
+  /* —— 海底：批量气泡（半透明上浮）—— */
+  _bubbles(d) {
+    const els = [];
+    for (let i = 0; i < d.count; i++) {
+      const b = document.createElement('div');
+      b.className = 'deco-bubble';
+      b.style.left = (Math.random() * 100) + '%';
+      b.style.top = (Math.random() * 30 + 5) + '%';
+      const sz = 6 + Math.random() * 16;
+      b.style.width = sz + 'px'; b.style.height = sz + 'px';
+      b.style.setProperty('--dur', (4 + Math.random() * 4) + 's');
+      b.style.setProperty('--delay', (-Math.random() * 5) + 's');
+      els.push(b);
+    }
+    return els;
+  }
+
+  /* —— 海底前景：珊瑚 —— */
+  _coral(el, d) {
+    el.style.width = d.size + 'px';
+    el.style.height = (d.size * 0.75) + 'px';
+    el.style.transform = 'translate(-50%, -50%)';
+  }
+
+  /* —— 雪山：批量雪花（飘落）—— */
+  _snowflakes(d) {
+    const els = [];
+    for (let i = 0; i < d.count; i++) {
+      const s = document.createElement('div');
+      s.className = 'deco-snowflake';
+      s.style.left = (Math.random() * 100) + '%';
+      s.style.top = (-10 - Math.random() * 40) + '%';
+      const sz = 3 + Math.random() * 6;
+      s.style.width = sz + 'px'; s.style.height = sz + 'px';
+      s.style.setProperty('--dur', (6 + Math.random() * 8) + 's');
+      s.style.setProperty('--delay', (-Math.random() * 10) + 's');
+      els.push(s);
+    }
+    return els;
+  }
+
+  /* —— 雪前景：冰锥 —— */
+  _iceSpike(el, d) {
+    el.style.width = d.size + 'px';
+    el.style.height = (d.size * 1.2) + 'px';
+    el.style.transform = 'translate(-50%, -100%)';
+  }
+
+  /* —— 雪山顶：极光弧 —— */
+  _aurora(el, d) {
+    el.style.width = d.size + 'px';
+    el.style.height = (d.size * 0.3) + 'px';
+    el.style.transform = 'translate(-50%, -50%)';
+    el.style.left = (d.x || 50) + '%';
+    el.style.top = (d.y || 15) + '%';
+  }
+
+  /* —— 赛博：批量全息投影方块 —— */
+  _holograms(d) {
+    const els = [];
+    for (let i = 0; i < d.count; i++) {
+      const h = document.createElement('div');
+      h.className = 'deco-hologram';
+      h.style.left = (Math.random() * 100) + '%';
+      h.style.top = (Math.random() * 50 + 8) + '%';
+      const sz = 12 + Math.random() * 24;
+      h.style.width = sz + 'px'; h.style.height = sz + 'px';
+      h.style.animationDelay = (-Math.random() * 3) + 's';
+      els.push(h);
+    }
+    return els;
+  }
+
+  /* —— 赛博：批量网格光线 —— */
+  _gridLines(d) {
+    const els = [];
+    for (let i = 0; i < d.count; i++) {
+      const g = document.createElement('div');
+      g.className = 'deco-grid-line';
+      g.style.left = (Math.random() * 100) + '%';
+      g.style.top = (Math.random() * 70 + 10) + '%';
+      g.style.width = (30 + Math.random() * 100) + 'px';
+      g.style.animationDelay = (-Math.random() * 4) + 's';
+      els.push(g);
+    }
+    return els;
+  }
+
+  /* —— 赛博前景：霓虹面板 —— */
+  _neonPanel(el, d) {
+    el.style.width = d.size + 'px';
+    el.style.height = (d.size * 0.6) + 'px';
+    el.style.transform = 'translate(-50%, -50%)';
+  }
+
+  /* —— 沙漠：仙人掌 —— */
+  _cactus(el, d) {
+    el.style.width = (d.size * 0.35) + 'px';
+    el.style.height = d.size + 'px';
+    el.style.transform = 'translate(-50%, -100%)';
+  }
+
+  /* —— 沙漠前景：沙丘 —— */
+  _dune(el, d) {
+    el.style.width = d.size + 'px';
+    el.style.height = (d.size * 0.4) + 'px';
+    el.style.transform = 'translate(-50%, -50%)';
+  }
+}
+
+/* ============================================================
+   SceneManager 类：管理场景的加载/卸载与切换动画
+   切换流程：淡出(0.3s) → 清除旧装饰/物体 → 加载新场景 → 淡入(0.3s)
+   ============================================================ */
+class SceneManager {
+  constructor(game) {
+    this.game = game;
+    this.container = game.container;
+    this.sceneBg = document.getElementById('sceneBg');
+    this.sceneLayer = document.getElementById('sceneLayer');
+    this.foregroundLayer = document.getElementById('foregroundLayer');
+    this.ground = document.getElementById('ground');
+    this.renderer = new Renderer(this.sceneLayer);
+    this.currentScene = null;
+    this.isTransitioning = false;
+  }
+
+  /* 加载一个完整场景（含背景、远景装饰、前景装饰、地面） */
+  loadScene(scene) {
+    this.currentScene = scene;
+
+    // 1. 注入背景渐变（通过CSS变量，触发平滑过渡）
+    this.container.style.setProperty('--scene-bg', scene.bgGradient);
+    this.container.dataset.scene = scene.id;
+
+    // 2. 设置地面纹理类
+    this.ground.className = 'ground ' + scene.groundClass;
+
+    // 3. 清空并渲染远景装饰（位于物体下方）
+    this.sceneLayer.innerHTML = '';
+    scene.decorations.forEach(deco => {
+      const els = this.renderer.render(deco);
+      els.forEach(el => this.sceneLayer.appendChild(el));
+    });
+
+    // 3.5 清空并渲染前景装饰（位于物体上方，制造半隐藏效果）
+    this.foregroundLayer.innerHTML = '';
+    if (scene.foregroundDecorations) {
+      scene.foregroundDecorations.forEach(deco => {
+        const els = this.renderer.render(deco);
+        els.forEach(el => this.foregroundLayer.appendChild(el));
+      });
+    }
+
+    // 4. 更新顶部场景名
+    document.getElementById('sceneName').textContent = scene.name;
+
+    // 5. 更新场景标签激活态
+    document.querySelectorAll('.tab').forEach(t => {
+      t.classList.toggle('active', t.dataset.sceneId === scene.id);
+    });
+  }
+
+  /* 场景切换动画：总时长0.6s */
+  switchScene(scene) {
+    if (this.isTransitioning) return;
+    if (this.currentScene && scene.id === this.currentScene.id) {
+      // 同场景视为重置
+      this.game.reset();
+      return;
+    }
+    this.isTransitioning = true;
+    this.container.classList.add('is-transitioning');
+
+    // 淡出阶段：立即喷射目标场景的过渡粒子（与淡入同步呈现飘散效果）
+    this._emitTransitionParticles(scene);
+
+    // 300ms后切换内容（淡出阶段结束）
+    setTimeout(() => {
+      this.loadScene(scene);
+      this.game.reset();
+      // 下一帧移除遮罩，触发淡入
+      requestAnimationFrame(() => {
+        this.container.classList.remove('is-transitioning');
+        setTimeout(() => { this.isTransitioning = false; }, 300);
+      });
+    }, 300);
+  }
+
+  /* 场景切换过渡粒子：根据目标场景特色喷射不同形态的粒子
+     花瓣/星光/落叶/彩糖，从屏幕上方随机位置飘落 + 横向偏移
+     粒子用Web Animations API驱动，飘散完毕后自动清除DOM */
+  _emitTransitionParticles(scene) {
+    const tp = scene.transitionParticle;
+    if (!tp) return;
+
+    const count = tp.count;
+    const W = window.innerWidth;
+    const H = window.innerHeight;
+
+    // 各场景粒子配色方案
+    const palettes = {
+      pastoral: { cls: 'tp-petal',    colors: [['#ffb3d9','#ff6b9d'],['#ffd6e7','#ff85b3'],['#ffc1d9','#e8668e'],['#ffffff','#f8c0d8']] },
+      cosmic:   { cls: 'tp-stardust', colors: [['#ffffff','rgba(180,200,255,0.7)'],['#ffffff','rgba(200,180,255,0.7)'],['#ffffff','rgba(150,200,255,0.7)']] },
+      forest:   { cls: 'tp-leaf',     colors: [['#d4a040','#8b4513'],['#c49028','#6b3410'],['#e0c060','#7a5020'],['#a08030','#5a3010']] },
+      candy:    { cls: 'tp-sprinkle', colors: [['#ff6b9d'],['#ffd06b'],['#b76dff'],['#6dc1ff'],['#6dd49a'],['#ff9e6d']] },
+      ocean:    { cls: 'tp-bubble',   colors: [['#ffffff','rgba(180,230,255,0.5)'],['#ffffff','rgba(140,200,240,0.5)'],['#ffffff','rgba(200,240,255,0.5)']] },
+      snow:     { cls: 'tp-snowflake',colors: [['#ffffff','rgba(200,240,255,0.8)'],['#ffffff','rgba(220,240,255,0.8)'],['#ffffff','rgba(190,220,250,0.8)']] },
+      cyber:    { cls: 'tp-hologram', colors: [['#ff00c8','#00c8ff'],['#ff60ff','#60ffd0'],['#ff0040','#40c8ff'],['#c800ff','#00ffa0']] },
+      desert:   { cls: 'tp-sand',     colors: [['#f0d080','#c09838'],['#e8c068','#a88028'],['#d8b058','#907018']] },
+    };
+    const palette = palettes[scene.id] || palettes.pastoral;
+    const cls = palette.cls;
+
+    for (let i = 0; i < count; i++) {
+      const el = document.createElement('div');
+      el.className = 'transition-particle ' + cls;
+      const c = palette.colors[i % palette.colors.length];
+      if (Array.isArray(c[0])) {
+        el.style.setProperty('--p-color', c[0]);
+        el.style.setProperty('--p-color2', c[1]);
+      } else {
+        el.style.setProperty('--p-color', c[0]);
+        el.style.setProperty('--p-color2', c[1] || c[0]);
+      }
+
+      // 随机起始位置：屏幕顶部及上半部分散布
+      const startX = Math.random() * W;
+      const startY = -20 - Math.random() * 80;
+      el.style.left = startX + 'px';
+      el.style.top = startY + 'px';
+
+      document.body.appendChild(el);
+
+      // 飘落参数：水平摆动 + 下落 + 旋转
+      const driftX = (Math.random() - 0.5) * 200;           // 水平漂移范围
+      const fallY = H * 0.5 + Math.random() * H * 0.5;     // 下落距离
+      const rot = (Math.random() * 720 - 360);               // 旋转角度
+      const dur = 1200 + Math.random() * 1000;              // 飘落时长
+      const delay = i * (18 + Math.random() * 22);           // 错峰出现
+
+      const anim = el.animate([
+        {
+          transform: 'translate(0, 0) rotate(0deg)',
+          opacity: 0,
+          offset: 0,
+        },
+        {
+          transform: `translate(${driftX * 0.15}px, ${fallY * 0.15}px) rotate(${rot * 0.2}deg)`,
+          opacity: 1,
+          offset: 0.1,
+        },
+        {
+          transform: `translate(${driftX * 0.5}px, ${fallY * 0.5}px) rotate(${rot * 0.5}deg)`,
+          opacity: 0.9,
+          offset: 0.6,
+        },
+        {
+          transform: `translate(${driftX}px, ${fallY}px) rotate(${rot}deg) scale(0.5)`,
+          opacity: 0,
+          offset: 1,
+        },
+      ], {
+        duration: dur,
+        delay: delay,
+        easing: 'cubic-bezier(0.25, 0.46, 0.45, 0.94)',
+        fill: 'forwards',
+      });
+
+      // 动画结束后清除DOM，避免内存泄漏
+      anim.onfinish = () => el.remove();
+    }
+  }
+
+  getSceneById(id) {
+    return SCENES.find(s => s.id === id);
+  }
+}
+
+/* ============================================================
+   Game 类：核心玩法逻辑
+   - 生成36个3D立体物体并随机散落
+   - 点击物体 → 贝塞尔曲线飞行入篮
+   - 三消检测（3个相同即消除，+10分，迷你3D方块粒子）
+   - 胜利/失败判定
+   ============================================================ */
+class Game {
+  constructor() {
+    this.container = document.getElementById('game');
+    this.playArea = document.getElementById('playArea');
+    this.basket = document.getElementById('basket');
+    this.scoreNum = document.getElementById('scoreNum');
+    this.remainNum = document.getElementById('remainNum');
+    this.overlay = document.getElementById('overlay');
+
+    this.sceneManager = new SceneManager(this);
+
+    // 游戏状态
+    this.score = 0;
+    this.totalItems = 40;         // 每场景8种Emoji × 5个 = 40个
+    this.collectedCount = 0;      // 已消除总数
+    this.basketSlots = [];        // 9格篮子数据 {emoji, base, baseDark} | null
+    this.items = [];              // 场上所有物体 {el, emoji, base, baseDark}
+    // 不再使用全局isBusy：每个item.collected独立控制，实现连点不阻塞
+    this._matchCooldown = false;  // 三消动画进行中的极短锁（仅防同一篮格被重复检测）
+    this.currentScene = null;
+
+    this._buildBasket();
+    this._buildTabs();
+    this._bindEvents();
+  }
+
+  /* 构建9格篮子 */
+  _buildBasket() {
+    this.basket.innerHTML = '';
+    this.basketSlots = [];
+    for (let i = 0; i < 9; i++) {
+      const slot = document.createElement('div');
+      slot.className = 'slot';
+      slot.innerHTML = '<span class="slot__emoji"></span>';
+      this.basket.appendChild(slot);
+      this.basketSlots.push({ el: slot, emoji: null, base: null, baseDark: null });
+    }
+  }
+
+  /* 构建底部场景标签 */
+  _buildTabs() {
+    const tabs = document.getElementById('sceneTabs');
+    tabs.innerHTML = '';
+    SCENES.forEach(scene => {
+      const btn = document.createElement('button');
+      btn.className = 'tab';
+      btn.dataset.sceneId = scene.id;
+      btn.textContent = scene.name;
+      btn.addEventListener('click', () => this.sceneManager.switchScene(scene));
+      tabs.appendChild(btn);
+    });
+  }
+
+  _bindEvents() {
+    document.getElementById('btnRestart').addEventListener('click', () => this.reset());
+    document.getElementById('modalBtn').addEventListener('click', () => {
+      this.overlay.classList.remove('show');
+      this.reset();
+    });
+
+    // 防止移动端双击缩放
+    document.addEventListener('gesturestart', e => e.preventDefault());
+  }
+
+  /* 启动：加载初始场景 + 生成物体 */
+  start(sceneId = 'pastoral') {
+    const scene = this.sceneManager.getSceneById(sceneId);
+    this.sceneManager.loadScene(scene);
+    this.reset();
+  }
+
+  /* 重置当前场景：清空篮子/分数，重新散落物体 */
+  reset() {
+    this.score = 0;
+    this.collectedCount = 0;
+    this._matchCooldown = false;
+    this.items = [];
+
+    // 清空物体
+    this.playArea.innerHTML = '';
+
+    // 清空篮子
+    this.basketSlots.forEach(s => {
+      s.emoji = null; s.base = null; s.baseDark = null;
+      s.el.className = 'slot';
+      s.el.style.setProperty('--slot-base', '');
+      s.el.style.setProperty('--slot-base-dark', '');
+      s.el.querySelector('.slot__emoji').textContent = '';
+    });
+
+    this._updateHUD();
+
+    // 生成物体
+    this._spawnItems();
+
+    // 隐藏遮罩
+    this.overlay.classList.remove('show');
+  }
+
+  /* 生成40个立体物体（8种Emoji × 5个），打乱后随机散落 */
+  _spawnItems() {
+    this.currentScene = this.sceneManager.currentScene;
+    const scene = this.currentScene;
+    const pool = [];
+
+    // 每种Emoji生成5个（保证总数40，可被三消完全清除，5×8=40）
+    scene.cardEmojis.forEach((emoji, idx) => {
+      const [base, baseDark] = scene.cardColors[idx];
+      for (let i = 0; i < 5; i++) {
+        pool.push({ emoji, base, baseDark });
+      }
+    });
+
+    // Fisher-Yates 洗牌
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+
+    // 散落到play-area：位置完全随机，允许重叠形成堆叠感
+    pool.forEach((data, i) => {
+      const item = this._createItem(data, i);
+      this.playArea.appendChild(item.el);
+      this.items.push(item);
+    });
+  }
+
+  /* 创建单个3D立体物体 */
+  _createItem(data, index) {
+    const el = document.createElement('div');
+    el.className = 'item';
+    el.setAttribute('role', 'button');
+    el.setAttribute('aria-label', '抓取 ' + data.emoji);
+
+    // 随机位置（百分比，允许重叠）
+    const x = 8 + Math.random() * 84;   // 8%~92%
+    const y = 8 + Math.random() * 84;   // 8%~92%
+    // 随机大小 0.85~1.15
+    const scale = 0.85 + Math.random() * 0.3;
+    const baseSize = window.innerWidth < 640 ? 62 : 78;
+    const size = baseSize * scale;
+    // 随机Y轴旋转 -30~30度
+    const ry = (Math.random() * 60 - 30);
+
+    el.style.left = x + '%';
+    el.style.top = y + '%';
+    el.style.setProperty('--size', size + 'px');
+    el.style.setProperty('--ry', ry + 'deg');
+    el.style.setProperty('--base', data.base);
+    el.style.setProperty('--base-dark', data.baseDark);
+    /* z-index 三层分层（打破均匀堆叠）：
+       - 后景层(1~5)：约30%物体被压到很低，会被前景装饰（树/蘑菇/棒棒糖）半遮挡
+       - 中景层(6~14)：主体层级，正常可见
+       - 前景层(15~25)：少数物体浮在最前，几乎不被遮挡
+       配合前景装饰层，制造"部分物体藏在草丛后"的真实纵深感 */
+    const layerRoll = Math.random();
+    let z;
+    if (layerRoll < 0.30)      z = 1 + Math.floor(Math.random() * 5);    // 后景：半隐藏
+    else if (layerRoll < 0.80) z = 6 + Math.floor(Math.random() * 9);    // 中景
+    else                       z = 15 + Math.floor(Math.random() * 11);  // 前景
+    el.style.zIndex = z;
+    // 入场动画错峰
+    el.style.animationDelay = (index * 0.015) + 's';
+
+    el.innerHTML =
+      '<div class="item__disc"></div>' +
+      '<div class="item__emoji">' + data.emoji + '</div>';
+
+    const item = { el, ...data, collected: false };
+
+    // 点击/触摸抓取（仅受item.collected控制，无全局锁，支持连点）
+    const handleGrab = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (item.collected) return;
+      this.grab(item);
+    };
+    el.addEventListener('click', handleGrab);
+    el.addEventListener('touchstart', handleGrab, { passive: false });
+
+    return item;
+  }
+
+  /* 抓取物体：贝塞尔曲线飞行入篮（无全局锁，支持高速连点） */
+  grab(item) {
+    if (item.collected) return;
+
+    // 找到第一个空篮格
+    const slotIdx = this.basketSlots.findIndex(s => s.emoji === null);
+    if (slotIdx === -1) return; // 篮子已满
+
+    const slot = this.basketSlots[slotIdx];
+    item.collected = true;       // 仅锁定本物品，不阻塞其他
+
+    // 起点与终点坐标（屏幕坐标系）
+    const itemRect = item.el.getBoundingClientRect();
+    const slotRect = slot.el.getBoundingClientRect();
+    const startX = itemRect.left + itemRect.width / 2;
+    const startY = itemRect.top + itemRect.height / 2;
+    const endX = slotRect.left + slotRect.width / 2;
+    const endY = slotRect.top + slotRect.height / 2;
+
+    // 创建飞行克隆体（脱离play-area的3D空间，用fixed定位自由飞）
+    const flyer = item.el.cloneNode(true);
+    flyer.classList.add('flying');
+    flyer.style.position = 'fixed';
+    flyer.style.left = '0';
+    flyer.style.top = '0';
+    // 用transform定位，便于动画
+    const size = parseFloat(item.el.style.getPropertyValue('--size'));
+    flyer.style.width = size + 'px';
+    flyer.style.height = size + 'px';
+    flyer.style.marginLeft = (-size / 2) + 'px';
+    flyer.style.marginTop = (-size / 2) + 'px';
+    flyer.style.transform = `translate(${startX}px, ${startY}px) rotate(0deg) scale(1)`;
+    document.body.appendChild(flyer);
+
+    // 原物体立即消失
+    item.el.classList.add('collected');
+    setTimeout(() => item.el.remove(), 200);
+
+    // 贝塞尔曲线：控制点位于起点与终点中点上方，形成抛物线
+    // P(t) = (1-t)²·P0 + 2(1-t)t·P1 + t²·P2
+    const ctrlX = (startX + endX) / 2;
+    const ctrlY = Math.min(startY, endY) - 120; // 上抛高度
+
+    // 用Web Animations API做帧动画：24个采样点近似贝塞尔曲线
+    const frames = [];
+    const N = 24;
+    for (let i = 0; i <= N; i++) {
+      const t = i / N;
+      const it = 1 - t;
+      const x = it * it * startX + 2 * it * t * ctrlX + t * t * endX;
+      const y = it * it * startY + 2 * it * t * ctrlY + t * t * endY;
+      const scale = 1 - t * 0.45;            // 飞行中逐渐缩小
+      const rot = t * 540;                    // 自身旋转1.5圈
+      frames.push({
+        transform: `translate(${x}px, ${y}px) rotate(${rot}deg) scale(${scale})`,
+        opacity: 1 - t * 0.05,
+        offset: t,
+      });
+    }
+
+    const anim = flyer.animate(frames, {
+      duration: 420,    // 从650ms缩短至420ms，手感更爽快
+      easing: 'cubic-bezier(0.45, 0, 0.55, 1)',
+      fill: 'forwards',
+    });
+
+    anim.onfinish = () => {
+      flyer.remove();
+      // 落入篮格
+      slot.emoji = item.emoji;
+      slot.base = item.base;
+      slot.baseDark = item.baseDark;
+      this._renderSlot(slot);
+
+      // 不再全局锁定，立即检查三消（三消动画用短暂独立锁）
+      this._checkMatch();
+    };
+  }
+
+  /* 渲染单个篮格 */
+  _renderSlot(slot) {
+    if (slot.emoji) {
+      slot.el.classList.add('filled');
+      slot.el.style.setProperty('--slot-base', slot.base);
+      slot.el.style.setProperty('--slot-base-dark', slot.baseDark);
+      slot.el.querySelector('.slot__emoji').textContent = slot.emoji;
+    } else {
+      slot.el.classList.remove('filled');
+      slot.el.style.setProperty('--slot-base', '');
+      slot.el.style.setProperty('--slot-base-dark', '');
+      slot.el.querySelector('.slot__emoji').textContent = '';
+    }
+  }
+
+  /* 三消检测：任一Emoji正好3个 → 消除，+10分，粒子特效
+     使用极短冷却锁 _matchCooldown（仅400ms），不阻塞其他物体的抓取 */
+  _checkMatch() {
+    if (this._matchCooldown) return;
+    const counts = {};
+    this.basketSlots.forEach((s, idx) => {
+      if (s.emoji) {
+        if (!counts[s.emoji]) counts[s.emoji] = [];
+        counts[s.emoji].push(idx);
+      }
+    });
+
+    let matched = null;
+    for (const emoji in counts) {
+      // 存在且仅存在3个相同 → 消除
+      if (counts[emoji].length === 3) {
+        matched = { emoji, indices: counts[emoji] };
+        break;
+      }
+    }
+
+    if (matched) {
+      this._matchCooldown = true;
+      // 标记动画 + 粒子
+      const particleColor = this.basketSlots[matched.indices[0]].base;
+      matched.indices.forEach(idx => {
+        const slot = this.basketSlots[idx];
+        slot.el.classList.add('matching');
+        const r = slot.el.getBoundingClientRect();
+        // 在篮格位置喷射迷你3D方块粒子
+        this._spawnParticles(r.left + r.width / 2, r.top + r.height / 2, particleColor);
+      });
+
+      // 加分
+      this.score += 10;
+      this.collectedCount += 3;
+      this._updateHUD(true);
+
+      // 450ms后清空匹配的篮格（缩短，手感更爽快）
+      setTimeout(() => {
+        matched.indices.forEach(idx => {
+          const slot = this.basketSlots[idx];
+          slot.emoji = null; slot.base = null; slot.baseDark = null;
+          slot.el.classList.remove('matching');
+          this._renderSlot(slot);
+        });
+        this._matchCooldown = false;
+
+        // 胜利判定
+        if (this.collectedCount >= this.totalItems) {
+          this._win();
+        }
+      }, 450);
+      return;
+    }
+
+    // 未匹配：检查篮子是否已满 → 失败（9格满且无三消）
+    const filled = this.basketSlots.filter(s => s.emoji).length;
+    if (filled >= 9) {
+      // 满了且无三消 → 失败
+      this._lose();
+    }
+  }
+
+  /* 迷你3D方块粒子特效（消除时） */
+  _spawnParticles(cx, cy, color) {
+    const count = 14;
+    for (let i = 0; i < count; i++) {
+      const p = document.createElement('div');
+      p.className = 'particle';
+      p.style.left = (cx - 7) + 'px';
+      p.style.top = (cy - 7) + 'px';
+      p.style.setProperty('--p-color', color);
+      // 每个粒子随机方向飞散 + 自旋 + 缩小
+      const angle = (i / count) * Math.PI * 2 + Math.random() * 0.6;
+      const dist = 50 + Math.random() * 70;
+      const dx = Math.cos(angle) * dist;
+      const dy = Math.sin(angle) * dist - 20; // 略带上抛
+      const rot = (Math.random() * 720 - 360);
+      document.body.appendChild(p);
+      p.animate([
+        { transform: 'translate(0,0) rotate(0deg) scale(1)', opacity: 1 },
+        { transform: `translate(${dx}px, ${dy}px) rotate(${rot}deg) scale(0.2)`, opacity: 0 },
+      ], {
+        duration: 700 + Math.random() * 200,
+        easing: 'cubic-bezier(0.2, 0.6, 0.4, 1)',
+        fill: 'forwards',
+      });
+      setTimeout(() => p.remove(), 950);
+    }
+  }
+
+  /* 更新顶部HUD */
+  _updateHUD(bump = false) {
+    this.scoreNum.textContent = this.score;
+    this.remainNum.textContent = this.totalItems - this.collectedCount;
+    if (bump) {
+      this.scoreNum.classList.remove('bump');
+      void this.scoreNum.offsetWidth; // 触发重排以重启动画
+      this.scoreNum.classList.add('bump');
+      this.remainNum.classList.remove('bump');
+      void this.remainNum.offsetWidth;
+      this.remainNum.classList.add('bump');
+    }
+  }
+
+  _win() {
+    setTimeout(() => {
+      document.getElementById('modalEmoji').textContent = '🏆';
+      document.getElementById('modalTitle').textContent = '大功告成！';
+      document.getElementById('modalSub').textContent = '所有小家伙都被你抓住啦~';
+      document.getElementById('modalScore').textContent = '最终得分：' + this.score;
+      this.overlay.classList.add('show');
+    }, 400);
+  }
+
+  _lose() {
+    setTimeout(() => {
+      document.getElementById('modalEmoji').textContent = '😢';
+      document.getElementById('modalTitle').textContent = '篮子满啦！';
+      document.getElementById('modalSub').textContent = '没有凑齐三消，再试一次吧~';
+      document.getElementById('modalScore').textContent = '本次得分：' + this.score;
+      this.overlay.classList.add('show');
+    }, 300);
+  }
+}
+
+/* ============================================================
+   启动游戏
+   ============================================================ */
+window.addEventListener('DOMContentLoaded', () => {
+  const game = new Game();
+  game.start('pastoral');
+
+  // 开场提示自动消失（由CSS动画控制），3.7s后移除DOM
+  setTimeout(() => {
+    const t = document.getElementById('toast');
+    if (t) t.remove();
+  }, 3800);
+
+  // 暴露到window便于调试
+  window.__game = game;
+});
+
+/* 窗口尺寸变化时无需特殊处理（物体用百分比定位） */
+</script>
+</body>
+</html>
